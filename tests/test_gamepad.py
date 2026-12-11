@@ -1470,7 +1470,7 @@ class AssetTests(unittest.TestCase):
         js_ids = set(re.findall(r'\{id:"([^"]+)", name:"', js))
         backend_ids = {a.id for a in ACTION_CATALOG}
         self.assertEqual(js_ids & backend_ids, backend_ids)
-        for token in ("state.capture_active", "buildActions", "buildModeBadge", "buildOverrides",
+        for token in ("state.capture_active", "lastState.mouse_mode", "buildActions", "buildModeBadge", "buildOverrides",
                       "build_overrides", "buildMode", "effectiveBuildBindings",
                       "buildToolGroup", "build_tool_group", "BUILD_GROUPS"):
             self.assertIn(token, js)
@@ -2453,10 +2453,31 @@ class DualSenseAutoShowMouseTests(unittest.TestCase):
         # 「保留自动显现鼠标功能」：开关本身仍存在，且可以手动关闭。
         self.assertFalse(cfg.update({"auto_alt_mouse_mode": False})["auto_alt_mouse_mode"])
 
-    def test_manual_show_mouse_binding_preserved(self):
+    def test_r3_toggles_global_mouse_mode(self):
         self.assertEqual(DEFAULT_BINDINGS.get("show_mouse"), "r3")
-        self.assertEqual(ACTIONS_BY_ID["show_mouse"].output, "LALT")
-        self.assertEqual(ACTIONS_BY_ID["show_mouse"].mode, "hold")
+        self.assertEqual(ACTIONS_BY_ID["show_mouse"].output, "")
+        self.assertEqual(ACTIONS_BY_ID["show_mouse"].mode, "tap")
+        daemon = self._daemon()
+        daemon.devices = [self._device(Kind.XBOX)]
+        daemon.engine.config.menu_navigation = False
+        daemon.manager.read = mock.Mock(return_value=Reading(connected=True))
+        daemon.sink = mock.Mock(active=True, last_send_ok=True)
+        r3 = frozenset({Button.R3})
+        with mock.patch("gamepad.daemon.time.monotonic") as clock:
+            clock.return_value = 40.0
+            daemon.manager.read.return_value = Reading(connected=True, pressed=r3)
+            daemon.step(0.01)
+            self.assertTrue(daemon._mouse_mode)
+            out = daemon.sink.apply_actions.call_args.kwargs
+            self.assertTrue(out["hold_alt_override"])
+            # 再按一次退出，Alt 不再下发。
+            daemon.manager.read.return_value = Reading(connected=True)
+            daemon.step(0.01)
+            daemon.manager.read.return_value = Reading(connected=True, pressed=r3)
+            daemon.step(0.01)
+            self.assertFalse(daemon._mouse_mode)
+            out = daemon.sink.apply_actions.call_args.kwargs
+            self.assertFalse(out["hold_alt_override"])
 
     def test_hold_only_for_dualsense_mouse_mode(self):
         daemon = self._daemon()
@@ -4398,6 +4419,37 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         self.assertIn(("key", sm.VK["ESC"], False), events)
         self.assertIn(("left", False), events)
         self.assertFalse(sink.has_pending_release())
+
+    def test_chat_enter_releases_alt_before_press(self):
+        from gamepad import sink as sm
+        sink = sm.InputSink()
+        events = []
+        sink._key = lambda vk, down: events.append((vk, down)) or True
+        sink._mouse_button = lambda which, down: True
+        sink._move = lambda dx, dy: None
+        alt, enter = sm.VK["LALT"], sm.VK["ENTER"]
+
+        def frame(t, tapped=()):
+            sink.apply_actions(
+                move_x=0, move_y=0, look_x=0, look_y=0,
+                held_actions=frozenset({"show_mouse"}),
+                tapped_actions=frozenset(tapped),
+                hold_alt_override=True,
+                allow_any_window=True, now=t,
+            )
+
+        frame(1.0)
+        self.assertIn((alt, True), events)
+        events.clear()
+        # 聊天 Enter 触发：Alt 必须先松，再按 Enter，避免被系统当成 Alt+Enter。
+        frame(1.01, ("chat",))
+        self.assertEqual(events[0], (alt, False))
+        self.assertIn((enter, True), events)
+        self.assertLess(events.index((alt, False)), events.index((enter, True)))
+        # Enter 结束后，显示鼠标逻辑可以重新按住 Alt。
+        events.clear()
+        frame(1.20)
+        self.assertIn((alt, True), events)
 
     def test_absolute_move_maps_negative_virtual_desktop_origin(self):
         from gamepad import sink as sm

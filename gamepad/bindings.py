@@ -93,7 +93,9 @@ ACTION_CATALOG: tuple[ActionSpec, ...] = (
     # 十字键↓ 绑回 Z（按用户决定）。Z 在游戏里按时长区分两个功能：短按=便携餐食，
     # 长按=在背包里加餐，因此必须是 hold（按住期间持续发 Z），否则长按无法生效。
     ActionSpec("meal", "便携餐食", "core", "Z", "Z", "hold", "dpad_down"),
-    ActionSpec("show_mouse", "显示鼠标", "core", "LALT", "Alt", "hold", "r3"),
+    # R3 改为切换全局鼠标模式：右摇杆继续输出相对鼠标位移，Alt 由鼠标模式
+    # 统一按住以显现光标；不再把 R3 本身当作 LALT hold。
+    ActionSpec("show_mouse", "鼠标模式", "core", "", "鼠标", "tap", "r3"),
     ActionSpec("stow_tool", "快速收起工具", "core", "R", "R", "tap", "back"),
     # ---- 菜单快捷键 ----
     ActionSpec("tool_wheel", "工具环", "menu", "TAB", "Tab", "hold", "l2"),

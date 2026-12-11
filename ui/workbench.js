@@ -15,7 +15,7 @@ const DEFAULT_ACTIONS = [
   {id:"context_exit", name:"场景按钮（短按 B）", group:"core", key_label:"右上角按钮", mode:"tap", default_chord:"east"},
   {id:"slow_walk", name:"慢走（按住 RB）", group:"core", key_label:"LeftCtrl", mode:"long", default_chord:"r1"},
   {id:"meal", name:"便携餐食", group:"core", key_label:"Z", mode:"hold", default_chord:"dpad_down"},
-  {id:"show_mouse", name:"显示鼠标", group:"core", key_label:"Alt", mode:"hold", default_chord:"r3"},
+  {id:"show_mouse", name:"鼠标模式", group:"core", key_label:"鼠标", mode:"tap", default_chord:"r3"},
   {id:"stow_tool", name:"快速收起工具", group:"core", key_label:"R", mode:"tap", default_chord:"back"},
   {id:"tool_wheel", name:"工具环", group:"menu", key_label:"Tab", mode:"hold", default_chord:"l2"},
   {id:"bag", name:"背包", group:"menu", key_label:"E", mode:"tap", default_chord:"west|r1+west"},
@@ -908,8 +908,10 @@ function applyInput(){
     const dev = lastState && lastState.device;
     if(dev){
       const bat = typeof dev.battery === "number" ? ` · 电量 ${dev.battery}%` : "";
-      const tpTxt = currentKind === "playstation" ? ` · 触控板${touchpadState.mode === "mouse" ? "鼠标" : "手势"}` : "";
-      pillText.textContent = `${transportLabel(dev.transport)}${tpTxt}${bat}`;
+      const modeTxt = lastState && lastState.mouse_mode
+        ? " · 鼠标模式"
+        : (currentKind === "playstation" ? ` · 触控板${touchpadState.mode === "mouse" ? "鼠标" : "手势"}` : "");
+      pillText.textContent = `${transportLabel(dev.transport)}${modeTxt}${bat}`;
     } else {
       pillText.textContent = "右侧点选任意功能即可手柄改键";
     }
@@ -1183,6 +1185,8 @@ function applyState(state){
         cardCopy.textContent = touchpadState.mode === "mouse"
           ? "DualSense 触控板当前处于「鼠标模式」：已自动按住 Alt 显现游戏光标，单指移动指针、轻点左半=左键、轻点右半=右键，再按一次触控板切回四向快捷手势。"
           : "DualSense 触控板当前处于「快捷手势模式」：上滑地图 / 下滑相机 / 左滑络米足迹 / 右滑备忘录，按下触控板即可切入鼠标模式并自动显现光标。";
+      } else if(lastState && lastState.mouse_mode){
+        cardCopy.textContent = "当前为全局鼠标模式：右摇杆移动系统光标，程序已自动按住 Alt 显现游戏内光标；再按一次 R3 / RS 退出。";
       } else {
         const modLbl = MODELS[currentKind].labels.l1;
         cardCopy.textContent = device.domestic

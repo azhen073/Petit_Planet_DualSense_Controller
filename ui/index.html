@@ -395,7 +395,7 @@
             <input type="checkbox" id="cfgAutoAlt" checked>
           </label>
           <p style="font-size:12px;color:var(--ink-3);margin:-2px 0 10px">
-            ⚠️ 触控板「鼠标模式」下会<b>全程按住 Alt</b>，与软件全局热键冲突：如微信截图 <code>Alt+A</code>，走路按 A / 交互 A 都会误触发截图，<code>Alt+W</code> 等也可能触发其它软件功能。建议把微信截图键改成不含 A 的组合，或关闭本开关改用 <code>RS/R3</code> 临时显现光标；再按一次触控板切回手势模式即释放 Alt。
+            ⚠️ 触控板「鼠标模式」下会<b>全程按住 Alt</b>，与软件全局热键冲突：如微信截图 <code>Alt+A</code>，走路按 A / 交互 A 都会误触发截图，<code>Alt+W</code> 等也可能触发其它软件功能。建议把微信截图键改成不含 A 的组合，或关闭本开关（DualSense 触控板自动显光标）；全局 <code>RS/R3</code> 鼠标模式另有开关，不受此项影响。聊天 Enter 已做保护：触发前会临时释放 Alt，避免 Alt+Enter 切换游戏全屏。
           </p>
           <label class="check-row">
             <span>交互 / 手持工具时按 A 不触发鼠标左键（配肥、收获肥料、跳跃 · 默认开启）</span>
@@ -500,7 +500,7 @@
               <h5>摇杆 · 系统键</h5>
               <div class="km-row"><span class="km-key">LS 左摇杆</span><span class="km-desc"><b>移动 W / A / S / D</b></span></div>
               <div class="km-row"><span class="km-key">RS 右摇杆</span><span class="km-desc"><b>转动视角</b>（视角灵敏度）</span></div>
-              <div class="km-row"><span class="km-key">R3 按下</span><span class="km-desc"><b>显示鼠标</b> Alt（按住）</span></div>
+              <div class="km-row"><span class="km-key">R3 按下</span><span class="km-desc"><b>鼠标模式</b> 切换；右摇杆移动光标，自动按 Alt，再按一次退出</span></div>
               <div class="km-row"><span class="km-key">Back</span><span class="km-desc"><b>收起工具 R</b>（单按）</span></div>
               <div class="km-row"><span class="km-key">Start</span><span class="km-desc"><b>活动中心 F2</b>（单按）</span></div>
               <div class="km-row"><span class="km-key">触控板</span><span class="km-desc"><b>四向手势 / 鼠标模式</b>（DualSense）</span></div>
@@ -516,7 +516,7 @@
             <p><b>RB / R1 一键三态：</b>短按松开 = 星海 F3；按住超过 0.35 秒 = 慢走 LeftCtrl；按住 RB 再按十字键↑/↓ = 滚轮上/下推拉远近（此时慢走与 F3 自动让位）。</p>
             <p><b>十字键 ↑ 长短分流：</b>短按 = 地图 M，长按（≥0.35 秒）= 表情动作 Q；其余三向按住即持续生效。</p>
             <p><b>LB / L1 修饰层：</b>按住 LB 再按十字键 = 星湾 / 生活指南 / 络米足迹 / 备忘录；按住 LB 再按 Y / X / A / B = 聊天 / 挖土 / 撒种 / 浇水；单按 LB = 冲刺。</p>
-            <p><b>十字键原生功能（无选格模式）：</b>十字键在任何界面下都保持上表原生功能，不会切换为光标选格；光标只在按 R3 或切 DualSense 触控板鼠标模式时显现。</p>
+            <p><b>十字键原生功能（无选格模式）：</b>十字键在任何界面下都保持上表原生功能，不会切换为光标选格；光标只在进入 R3 全局鼠标模式或切 DualSense 触控板鼠标模式时显现。</p>
           </div>
         </section>
 

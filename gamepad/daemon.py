@@ -136,6 +136,7 @@ class Hub:
             "active_actions": [],
             "active_modifiers": [],
             "capture_active": False,
+            "mouse_mode": False,
             "fps": 120,
             # 空壳打包（scripts/build_clean.ps1 顶替 menu_navigation）时该标志为
             # False，界面据此把「对话和背包导航」开关置灰并说明原因，避免用户
@@ -326,6 +327,9 @@ class Daemon:
         self._status_at = 0.0
         self._capture_until = 0.0
         self._was_capturing = False
+        # R3 切换的全局鼠标模式：所有手柄通用，右摇杆继续输出相对鼠标位移，
+        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次 R3 退出。
+        self._mouse_mode = False
         # 物理按住但已被作废的键：HID 超时 / 断连 / 录键结束后，必须等真正
         # 松开再按一次才允许重新触发，避免旧按住状态在恢复时被当成新按下。
         self._last_pressed: frozenset[Button] = frozenset()
@@ -368,6 +372,7 @@ class Daemon:
         self.menu_selection.reset()
         self._menu_consuming = False
         self._menu_armed = False
+        self._mouse_mode = False
         self._bag_direction = None
         self._last_menu_at = 0.0
 
@@ -1042,6 +1047,14 @@ class Daemon:
                 )
                 return
 
+            if Button.R3 in cmd.just_pressed:
+                # R3 从「按住显示鼠标」改为「切换鼠标模式」；Xbox / Switch /
+                # 国产手柄与 DualSense 行为一致。退出时立即松 Alt，避免粘住。
+                self._mouse_mode = not self._mouse_mode
+                if not self._mouse_mode:
+                    self.sink.release_all()
+                self.hub.publish(mouse_mode=self._mouse_mode)
+
             tp_event = self.touchpad.step(
                 reading,
                 sensitivity=self.engine.config.touchpad_sensitivity,
@@ -1076,7 +1089,9 @@ class Daemon:
                 cmd, tp_event, held, tapped, self.store.touchpad_swipes,
                 menu_consuming=menu,
                 menu_click=menu_click,
-                hold_alt=not menu and self._auto_show_mouse_hold(device, tp_event.mode),
+                hold_alt=not menu and (
+                    self._mouse_mode or self._auto_show_mouse_hold(device, tp_event.mode)
+                ),
                 allow_any_window=self.engine.config.target_any_window,
             )
             sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)

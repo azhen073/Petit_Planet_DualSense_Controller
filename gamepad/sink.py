@@ -561,6 +561,7 @@ class InputSink:
         # 上一次 click 松开时刻：连点之间强制最小释放间隔，见 _sync_mouse_clicks。
         self._left_click_released_at = 0.0
         self._right_click_released_at = 0.0
+        self._enter_alt_suppress_until = 0.0
         self._context_click_target = None
         self._carry_x = 0.0
         self._carry_y = 0.0
@@ -568,6 +569,9 @@ class InputSink:
         self._last_delta_x = 0.0  # 上一帧连续输入方向，用于识别真正的换向
         self._last_delta_y = 0.0
         # 场景按钮点击的待核验目标：真正按下左键前再核对前台窗口与光标位置。
+        # 聊天 Enter 保护：聊天键触发期间强制 Alt 抬起，避免系统把 Enter
+        # 当成 Alt+Enter（游戏全屏/窗口切换）而打不开输入框。
+        self._enter_alt_suppress_until = 0.0
         self._context_click_target: tuple[tuple[int, int, int, int], int, int] | None = None
         self._wheel_next_at = 0.0  # 滚轮 hold 重复节流的下一次可发送时刻
         # 滚轮发送计数：界面可实时看到事件是否真的送达系统，区分「没触发」与「游戏不响应」。
@@ -930,6 +934,8 @@ class InputSink:
                 # 直接顺延旧脉冲，保证两次快速连按是两次完整快捷键。
                 vks = resolve_output_vks(spec.output)
                 if vks:
+                    if VK["ENTER"] in vks:
+                        self._enter_alt_suppress_until = ts + TAP_HOLD_SECONDS + KEY_PULSE_GAP_SECONDS
                     self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
 
         if touch_left_tap:
@@ -971,6 +977,10 @@ class InputSink:
         # 手动显鼠标由 R3(show_mouse) 的 LALT 动作走下方键盘汇总，互不干扰。
         if hold_alt_override:
             wanted.add(VK["LALT"])
+        if ts < self._enter_alt_suppress_until:
+            # 聊天 Enter 的整个按下→松开窗口内 Alt 必须保持抬起，否则系统会
+            # 把它当成 Alt+Enter（游戏全屏/窗口切换），聊天输入框收不到回车。
+            wanted.discard(VK["LALT"])
 
         # 先推进点按脉冲队列：到期的一组松手后，下一组才独立按下。
         self._advance_key_pulses(ts)
