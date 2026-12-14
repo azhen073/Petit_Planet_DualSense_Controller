@@ -45,6 +45,10 @@ CONTEXT_BUTTON_TOP_H = 0.035
 # 3D 锁光标视角下，先按住 LALT 等待游戏放出自由光标再移动点击，避免视角抖动与光标重居中吞点击。
 CONTEXT_ALT_WAIT_SECONDS = 0.055
 CONTEXT_ALT_RELEASE_GRACE = 0.030
+# 聊天 Enter 安全间隔：当 LALT 刚处于按下态时，必须先松开 LALT 并等待 ≥3 个 60fps 帧再发 Enter，
+# 避免 Windows / Unity 把同帧内的 LALT UP + ENTER DOWN 识别成 Alt+Enter（切换全屏/窗口）。
+ENTER_ALT_PRE_DELAY_SECONDS = 0.055
+ENTER_ALT_POST_GRACE_SECONDS = 0.045
 
 
 def resolve_context_button_pos(
@@ -724,17 +728,18 @@ class InputSink:
         # 上一次 click 松开时刻：连点之间强制最小释放间隔，见 _sync_mouse_clicks。
         self._left_click_released_at = 0.0
         self._right_click_released_at = 0.0
+        # 聊天 Enter 安全状态机：若触发前 LALT 正按下（或刚松开不足安全间隔），
+        # 先松开 LALT 并等待 ENTER_ALT_PRE_DELAY_SECONDS 后再入队发送 ENTER，
+        # 且在 ENTER 排队/按下/松开后宽限期内一律禁止重新按住 LALT。
         self._enter_alt_suppress_until = 0.0
-        self._context_click_target = None
+        self._lalt_released_at = -1.0
+        self._pending_enter_job: dict | None = None
         self._carry_x = 0.0
         self._carry_y = 0.0
         self._dither_phase = 0.0  # P2 量化抖动的确定性低差异相位
         self._last_delta_x = 0.0  # 上一帧连续输入方向，用于识别真正的换向
         self._last_delta_y = 0.0
         # 场景按钮点击的待核验目标：真正按下左键前再核对前台窗口与光标位置。
-        # 聊天 Enter 保护：聊天键触发期间强制 Alt 抬起，避免系统把 Enter
-        # 当成 Alt+Enter（游戏全屏/窗口切换）而打不开输入框。
-        self._enter_alt_suppress_until = 0.0
         self._context_click_target: tuple[tuple[int, int, int, int], int, int] | None = None
         # 3D 锁光标场景按钮状态机：None 或 {"phase": "alt_wait"|"click_hold", "until": float, "bounds": ..., "x": int, "y": int}
         self._context_alt_job: dict | None = None
@@ -1066,11 +1071,88 @@ class InputSink:
             self._key_pulse_queue.pop(0)
         self._key_pulse_queue.append((vks, until))
 
+    def _enter_is_pending_or_active(self) -> bool:
+        """当前是否有待发送或正在按住的 ENTER 脉冲（含两阶段前置等待）。"""
+        enter_vk = VK["ENTER"]
+        if self._pending_enter_job is not None:
+            return True
+        if enter_vk in self._key_pulse_until:
+            return True
+        return any(enter_vk in vks for vks, _until in self._key_pulse_queue)
+
+    def _schedule_enter_pulse(self, vks: tuple[int, ...], ts: float, *, alt_requested: bool) -> None:
+        """安排包含 ENTER 的按键脉冲，确保与 LALT 释放之间有足够帧间隔，杜绝 Alt+Enter 变视窗。"""
+        # 聊天优先于 3D 场景按钮的临时 Alt 解锁任务，立刻取消后者避免争抢 LALT。
+        self._context_alt_job = None
+        self._context_click_target = None
+        alt_down_now = VK["LALT"] in self._keys
+        alt_recent = (
+            self._lalt_released_at >= 0.0
+            and 0.0 <= (ts - self._lalt_released_at) < ENTER_ALT_PRE_DELAY_SECONDS
+        )
+        if alt_down_now or alt_requested or alt_recent:
+            ready_at = (
+                ts + ENTER_ALT_PRE_DELAY_SECONDS
+                if (alt_down_now or alt_requested)
+                else self._lalt_released_at + ENTER_ALT_PRE_DELAY_SECONDS
+            )
+            self._pending_enter_job = {"vks": vks, "ready_at": ready_at}
+            self._enter_alt_suppress_until = max(
+                self._enter_alt_suppress_until,
+                ready_at + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+            )
+            return
+        self._enter_alt_suppress_until = max(
+            self._enter_alt_suppress_until,
+            ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+        )
+        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+
+    def _advance_pending_enter(self, ts: float) -> None:
+        """推进两阶段聊天 Enter：必须等 LALT 确认抬起且满安全间隔后才真正入队按下 ENTER。"""
+        job = self._pending_enter_job
+        if job is None:
+            return
+        if VK["LALT"] in self._keys:
+            # LALT 尚未成功抬起（例如上帧 SendInput 失败），继续顺延等待，绝不带 Alt 发 Enter。
+            job["ready_at"] = ts + ENTER_ALT_PRE_DELAY_SECONDS
+            return
+        if ts < job["ready_at"]:
+            return
+        vks = job["vks"]
+        self._pending_enter_job = None
+        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+        self._enter_alt_suppress_until = max(
+            self._enter_alt_suppress_until,
+            ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+        )
+
+    def release_alt(self, *, now: float | None = None, suppress_seconds: float = 0.0) -> bool:
+        """立即释放 LALT（并取消 3D 场景按钮的临时 Alt 持有），供物理键盘打字/退出鼠标模式调用。"""
+        ts = time.monotonic() if now is None else float(now)
+        self._context_alt_job = None
+        self._context_click_target = None
+        if suppress_seconds > 0.0:
+            self._enter_alt_suppress_until = max(self._enter_alt_suppress_until, ts + float(suppress_seconds))
+        if VK["LALT"] not in self._keys:
+            return True
+        if self._key(VK["LALT"], False):
+            self._keys.discard(VK["LALT"])
+            self._lalt_released_at = ts
+            return True
+        return False
+
     def _advance_key_pulses(self, ts: float) -> None:
         """把到期的当前脉冲释放，再按最小间隔启动下一组独立脉冲。"""
         if self._key_pulse_until and ts >= max(self._key_pulse_until.values()):
+            had_enter = VK["ENTER"] in self._key_pulse_until
             self._key_pulse_until.clear()
             self._key_pulse_released_at = ts
+            if had_enter:
+                self._enter_alt_suppress_until = max(
+                    self._enter_alt_suppress_until,
+                    ts + ENTER_ALT_POST_GRACE_SECONDS,
+                )
         if self._key_pulse_until or not self._key_pulse_queue:
             return
         if ts - self._key_pulse_released_at < KEY_PULSE_GAP_SECONDS:
@@ -1079,8 +1161,13 @@ class InputSink:
         # 延迟发出时重新开始完整按下时长，不能沿用排队时算好的截止时间，
         # 否则队列稍一积压新脉冲会在启动的同一帧立刻过期。
         self._key_pulse_until = {vk: ts + TAP_HOLD_SECONDS for vk in vks}
+        if VK["ENTER"] in vks:
+            self._enter_alt_suppress_until = max(
+                self._enter_alt_suppress_until,
+                ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+            )
 
-    def _sync_keys(self, wanted: set[int]) -> None:
+    def _sync_keys(self, wanted: set[int], *, ts: float | None = None) -> None:
         """把内部按键状态同步到系统，只有发送成功的事件才提交状态（H3）。
 
         - 按下失败：不加入 self._keys，下一帧会重新尝试按下（避免首次失败后永久丢失）。
@@ -1091,6 +1178,8 @@ class InputSink:
         for vk in list(self._keys - wanted):
             if self._key(vk, False):
                 self._keys.discard(vk)
+                if vk == VK["LALT"]:
+                    self._lalt_released_at = time.monotonic() if ts is None else float(ts)
         for vk in list(wanted - self._keys):
             if self._key(vk, True):
                 self._keys.add(vk)
@@ -1158,8 +1247,13 @@ class InputSink:
                 vks = resolve_output_vks(spec.output)
                 if vks:
                     if VK["ENTER"] in vks:
-                        self._enter_alt_suppress_until = ts + TAP_HOLD_SECONDS + KEY_PULSE_GAP_SECONDS
-                    self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+                        self._schedule_enter_pulse(
+                            vks,
+                            ts,
+                            alt_requested=bool(hold_alt_override or self._context_alt_job is not None),
+                        )
+                    else:
+                        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
 
         if touch_left_tap:
             self._queue_mouse_click("left")
@@ -1198,13 +1292,14 @@ class InputSink:
 
         # 3D 锁光标场景按钮状态机：期间保持 LALT 按住，等点击释放后再自动松开。
         context_alt_hold = self._advance_context_alt_job(ts)
-        # 仅触控板鼠标模式（DualSense）自动按住 Alt 显现游戏内光标；
-        # 手动显鼠标由 R3(show_mouse) 的 LALT 动作走下方键盘汇总，互不干扰。
+        # 推进两阶段聊天 Enter：只有在 LALT 已确认松开且跨过安全帧间隔后才会入队 ENTER。
+        self._advance_pending_enter(ts)
+        # 仅触控板鼠标模式（DualSense）与 R3 鼠标模式自动按住 Alt 显现游戏内光标。
         if hold_alt_override or context_alt_hold:
             wanted.add(VK["LALT"])
-        if ts < self._enter_alt_suppress_until:
-            # 聊天 Enter 的整个按下→松开窗口内 Alt 必须保持抬起，否则系统会
-            # 把它当成 Alt+Enter（游戏全屏/窗口切换），聊天输入框收不到回车。
+        if ts < self._enter_alt_suppress_until or self._enter_is_pending_or_active():
+            # 聊天 Enter 的前置等待、排队、按下→松开及后置宽限窗口内 Alt 必须全程保持抬起，
+            # 否则系统会把它当成 Alt+Enter（游戏全屏/窗口切换），聊天输入框收不到回车。
             wanted.discard(VK["LALT"])
 
         # 先推进点按脉冲队列：到期的一组松手后，下一组才独立按下。
@@ -1215,9 +1310,18 @@ class InputSink:
             if ts < until:
                 wanted.add(vk)
             else:
+                if vk == VK["ENTER"]:
+                    self._enter_alt_suppress_until = max(
+                        self._enter_alt_suppress_until,
+                        ts + ENTER_ALT_POST_GRACE_SECONDS,
+                    )
                 del self._key_pulse_until[vk]
 
-        self._sync_keys(wanted)
+        # 最终强不变量：同一帧绝不允许 LALT 与 ENTER 同时进入按下态。
+        if VK["ENTER"] in wanted:
+            wanted.discard(VK["LALT"])
+
+        self._sync_keys(wanted, ts=ts)
 
         # 3) 鼠标左右键同步：hold 持续按住 + 切换式 click 队列统一由状态机处理。
         # 每次 tap 生成一对独立的 down→up，连点次数与真实点按一致（冲刺开关不丢帧）。
@@ -1290,12 +1394,16 @@ class InputSink:
         脉冲计时一律清空（避免过期脉冲继续注入），但实际按键/鼠标只有确认
         松键事件发送成功才从状态中移除，防止「内部已清空但系统仍按着」卡键。
         """
+        now_ts = time.monotonic()
         for vk in list(self._keys):
             if self._key(vk, False):
                 self._keys.discard(vk)
+                if vk == VK["LALT"]:
+                    self._lalt_released_at = now_ts
         self._key_pulse_until.clear()
         self._key_pulse_queue.clear()
         self._key_pulse_released_at = 0.0
+        self._pending_enter_job = None
         self._left_pulse_until = 0.0
         self._right_pulse_until = 0.0
         self._left_clicks_pending = 0

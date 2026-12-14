@@ -22,7 +22,7 @@ from ctypes import wintypes
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .event_bus import EventBus
 from .model import Reading
@@ -118,10 +118,17 @@ class InputModeDetector:
     SWITCH_COOLDOWN_SECONDS = 0.35
     SYNTHETIC_GRACE_SECONDS = 0.12
 
-    def __init__(self, bus: EventBus | None = None, *, enable_raw_input: bool = True) -> None:
+    def __init__(
+        self,
+        bus: EventBus | None = None,
+        *,
+        enable_raw_input: bool = True,
+        on_physical_input: Callable[[str, int], None] | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._bus = bus
         self._enable_raw_input = bool(enable_raw_input and sys.platform == "win32")
+        self.on_physical_input = on_physical_input
         self._policy = "auto"  # "auto" | "controller" | "kbm"
         self._active_mode = INPUT_MODE_CONTROLLER
         self._last_controller_mono = 0.0
@@ -211,10 +218,14 @@ class InputModeDetector:
         dx: int = 0,
         dy: int = 0,
         button_flags: int = 0,
+        vkey: int = 0,
+        is_key_up: bool = False,
         now: float | None = None,
     ) -> str:
         """Process a keyboard/mouse event (from Raw Input or test harness), filtering synthetic input."""
         ts = time.monotonic() if now is None else float(now)
+        fire_callback = False
+        cb: Callable[[str, int], None] | None = None
         with self._lock:
             # Rule 1: Any event with hDevice==NULL (is_hardware=False) or PetitPad magic extra info is synthetic!
             if not is_hardware or int(extra_info) == PETITPAD_EXTRA_INFO:
@@ -236,7 +247,17 @@ class InputModeDetector:
                 # Avoid flapping while player is actively pressing controller buttons in same instant
                 if (ts - self._last_controller_mono) >= self.SYNTHETIC_GRACE_SECONDS:
                     self._set_mode_locked(INPUT_MODE_KBM, reason=f"physical_{kind}", now=ts)
-            return self._active_mode
+            if (kind == "keyboard" and not is_key_up) or kind == "mouse":
+                cb = self.on_physical_input
+                fire_callback = cb is not None
+            mode_now = self._active_mode
+
+        if fire_callback and cb is not None:
+            try:
+                cb(kind, int(vkey))
+            except Exception:
+                pass
+        return mode_now
 
     def _set_mode_locked(self, target: str, *, reason: str, now: float, force: bool = False) -> None:
         if target == self._active_mode:
@@ -334,6 +355,8 @@ class InputModeDetector:
                                     is_hardware=is_hw,
                                     extra_info=int(raw.data.keyboard.ExtraInformation),
                                     kind="keyboard",
+                                    vkey=int(raw.data.keyboard.VKey),
+                                    is_key_up=bool(raw.data.keyboard.Flags & 0x0001),
                                 )
                             elif raw.header.dwType == RIM_TYPEMOUSE:
                                 self.note_raw_kbm_event(

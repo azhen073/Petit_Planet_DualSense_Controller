@@ -8,7 +8,7 @@ from dataclasses import replace
 import threading
 import time
 
-from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
+from .bindings import ACTION_CATALOG, ACTIONS_BY_ID, BindingStore, ChordResolver
 from .context_manager import ContextManager
 from .devices import GamepadManager, list_hid_pads
 from .engine import Command, ConfigStore, Engine, EngineConfig
@@ -35,11 +35,29 @@ from .menu_navigation import (
     MenuSelection,
 )
 from .profiles import profile_for
-from .sink import MOVE_THRESHOLD, USER32, InputSink, cursor_pos, foreground_game_client, game_status, is_admin
+from .sink import (
+    MOVE_THRESHOLD,
+    USER32,
+    VK,
+    InputSink,
+    cursor_pos,
+    foreground_game_client,
+    game_status,
+    is_admin,
+    resolve_output_vks,
+)
 from .touchpad import TouchpadProcessor
 from .ui import build_fingerprint
 
 TOGGLE_HOTKEY = 0x77  # F8
+# 真实物理键盘/鼠标介入时，退出鼠标模式并短暂抑制 LALT 重新按住的保护时间（秒）。
+PHYSICAL_KBM_ALT_SUPPRESS_SECONDS = 0.35
+# 这些物理按键不视为「用户开始打字/聊天」，避免误触发退出鼠标模式：
+# 0x00/0xFF 无效码、0x12/0xA4/0xA5 物理 Alt 自身、F8 启停热键、锁键与多媒体音量键。
+_IGNORED_PHYSICAL_VKS = frozenset({
+    0x00, 0xFF, 0x12, 0xA4, 0xA5, TOGGLE_HOTKEY,
+    0x90, 0x91, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+})
 # 每 0.65s 全量枚举 HID 会让蓝牙手柄句柄抖动、偶发「断连」。放宽到 1.2s，
 # 热插拔仍由界面「重新扫描」按钮即时触发。
 RESCAN_INTERVAL = 1.2
@@ -334,6 +352,7 @@ class Daemon:
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
         self.sink.on_synthetic_output = self.hud.note_synthetic_output
+        self.hud.input_mode.on_physical_input = self._on_physical_kbm_input
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -347,8 +366,10 @@ class Daemon:
         self._capture_until = 0.0
         self._was_capturing = False
         # R3 切换的全局鼠标模式：所有手柄通用，右摇杆继续输出相对鼠标位移，
-        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次 R3 退出。
+        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次 R3（或触控板/打开聊天/物理打字）统一退出。
         self._mouse_mode = False
+        self._pending_mouse_mode_exit = False
+        self._was_game_sent = False
         # 物理按住但已被作废的键：HID 超时 / 断连 / 录键结束后，必须等真正
         # 松开再按一次才允许重新触发，避免旧按住状态在恢复时被当成新按下。
         self._last_pressed: frozenset[Button] = frozenset()
@@ -390,12 +411,68 @@ class Daemon:
         self.resolver.reset()
         self.click_suppressor.reset()
         self.touchpad.reset()
+        if self.touchpad.mode == "mouse":
+            self.touchpad.set_mode("gesture")
         self.menu_selection.reset()
         self._menu_consuming = False
         self._menu_armed = False
         self._mouse_mode = False
+        self._pending_mouse_mode_exit = False
+        self._was_game_sent = False
         self._bag_direction = None
         self._last_menu_at = 0.0
+
+    def _exit_mouse_mode_locked(
+        self,
+        *,
+        release_all: bool = False,
+        release_alt: bool = False,
+        suppress_seconds: float = 0.0,
+        now: float | None = None,
+    ) -> bool:
+        """统一退出 R3 全局鼠标模式与 DualSense 触控板鼠标模式，彻底杜绝双源互锁卡住 LALT。"""
+        was_mouse = self._mouse_mode or (self.touchpad.mode == "mouse")
+        self._mouse_mode = False
+        tp_reset = False
+        if self.touchpad.mode == "mouse":
+            self.touchpad.set_mode("gesture")
+            tp_reset = True
+        if release_all:
+            self.sink.release_all()
+        elif release_alt:
+            rel_alt = getattr(self.sink, "release_alt", None)
+            if callable(rel_alt):
+                rel_alt(now=now, suppress_seconds=suppress_seconds)
+            else:
+                self.sink.release_all()
+        if was_mouse or tp_reset:
+            self.hub.publish(mouse_mode=False, touchpad=self.touchpad.status_dict())
+        return was_mouse
+
+    def _on_physical_kbm_input(self, kind: str, vkey: int = 0) -> None:
+        """收到真实物理键盘/鼠标硬件事件时立即退出鼠标模式并释放 LALT。
+
+        仅响应 Win32 Raw Input 中 hDevice != NULL 且非 PETITPAD_EXTRA_INFO 的真实硬件事件，
+        绝不会被手柄自身映射出的 WASD / 鼠标位移误触发；带短超时加锁，防止退出阶段死锁。
+        """
+        if kind == "keyboard" and int(vkey) in _IGNORED_PHYSICAL_VKS:
+            return
+        sink_keys = getattr(self.sink, "_keys", ())
+        lalt_down = isinstance(sink_keys, (set, frozenset)) and (VK["LALT"] in sink_keys)
+        if not (self._mouse_mode or self.touchpad.mode == "mouse" or lalt_down):
+            return
+        acquired = self._op_lock.acquire(timeout=0.02)
+        if not acquired:
+            self._pending_mouse_mode_exit = True
+            return
+        try:
+            self._pending_mouse_mode_exit = False
+            self._exit_mouse_mode_locked(
+                release_alt=True,
+                suppress_seconds=PHYSICAL_KBM_ALT_SUPPRESS_SECONDS,
+            )
+        finally:
+            self._op_lock.release()
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
@@ -962,6 +1039,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -992,6 +1070,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -1025,6 +1104,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -1059,6 +1139,7 @@ class Daemon:
                     build_tool_group=self._build_tool_group,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=True,
@@ -1068,19 +1149,36 @@ class Daemon:
                 )
                 return
 
-            if Button.R3 in cmd.just_pressed:
-                # R3 从「按住显示鼠标」改为「切换鼠标模式」；Xbox / Switch /
-                # 国产手柄与 DualSense 行为一致。退出时立即松 Alt，避免粘住。
-                self._mouse_mode = not self._mouse_mode
-                if not self._mouse_mode:
-                    self.sink.release_all()
-                self.hub.publish(mouse_mode=self._mouse_mode)
+            if self._pending_mouse_mode_exit:
+                self._pending_mouse_mode_exit = False
+                self._exit_mouse_mode_locked(
+                    release_alt=True,
+                    suppress_seconds=PHYSICAL_KBM_ALT_SUPPRESS_SECONDS,
+                    now=now,
+                )
+
+            mouse_active_before = self._mouse_mode or (self.touchpad.mode == "mouse")
+            r3_just_pressed = Button.R3 in cmd.just_pressed
+            if r3_just_pressed:
+                # 统一鼠标模式出口：只要 R3 鼠标模式或 DualSense 触控板鼠标模式任一开启，
+                # 再按 R3 一律彻底退出两者并立即释放 LALT，杜绝双源互锁「鼠标收不回」。
+                if mouse_active_before:
+                    self._exit_mouse_mode_locked(release_all=True, now=now)
+                else:
+                    self._mouse_mode = True
+                    self.hub.publish(mouse_mode=True)
 
             tp_event = self.touchpad.step(
                 reading,
                 sensitivity=self.engine.config.touchpad_sensitivity,
                 now=now,
             )
+            if tp_event.mode_changed:
+                if tp_event.mode == "gesture" or (mouse_active_before and not r3_just_pressed):
+                    # 玩家点击触控板退出鼠标模式（或在 R3 鼠标模式已开启时点击触控板想收回鼠标）：
+                    # 同步退出两个鼠标模式源并立即松开 LALT。
+                    self._exit_mouse_mode_locked(release_all=True, now=now)
+                    tp_event = replace(tp_event, mode="gesture")
             # 建造模式用「普通绑定 + 建造覆盖层」；长按←切换时先按当前模式解析，
             # 翻转后下一帧即套用新键位（8ms 延迟不可感知，且避免同帧二次 step 破坏
             # ChordResolver 的按键计时状态）。
@@ -1115,8 +1213,19 @@ class Daemon:
                 ),
                 allow_any_window=self.engine.config.target_any_window,
             )
-            if self._mouse_mode:
-                # R3 全局鼠标模式使用独立的指针速度倍率，与 3D 视角灵敏度解耦。
+            has_enter_tap = any(
+                (spec := ACTIONS_BY_ID.get(act_id)) is not None
+                and VK["ENTER"] in resolve_output_vks(spec.output)
+                for act_id in frame_input["tapped_actions"]
+            )
+            if has_enter_tap:
+                # 触发聊天 Enter（如 L1+△ 或触控板滑动绑定聊天）：立刻退出鼠标模式，
+                # 让 InputSink 先松开 LALT 并等待安全帧间隔后再发干净 Enter，之后也不再
+                # 自动按回 LALT，确保玩家顺畅打字且打完字直接恢复右摇杆转视角。
+                self._exit_mouse_mode_locked(release_all=False, release_alt=False, now=now)
+                frame_input["hold_alt_override"] = False
+            if self._mouse_mode or self._auto_show_mouse_hold(device, self.touchpad.mode):
+                # 鼠标模式下使用独立的指针速度倍率，与 3D 视角灵敏度解耦。
                 ms = float(self.engine.config.mouse_mode_sensitivity)
                 frame_input["look_x"] = frame_input["look_x"] * ms
                 frame_input["look_y"] = frame_input["look_y"] * ms
@@ -1127,6 +1236,12 @@ class Daemon:
                 dt=dt,
                 now=now,
             )
+            if not frame_input["allow_any_window"]:
+                if not sent and self._was_game_sent:
+                    # 游戏窗口失去前台（切屏 / 窗口模式切换等）：sink 已松键，这里同步
+                    # 复位鼠标模式，避免切回游戏 8ms 后又自动按住 LALT 导致鼠标收不回。
+                    self._exit_mouse_mode_locked(release_all=False, release_alt=False, now=now)
+                self._was_game_sent = bool(sent)
 
             if self.feedback is not None and self._is_dualsense(device):
                 reader = self.manager.feedback_reader(device)
@@ -1208,6 +1323,7 @@ class Daemon:
                     build_tool_group=self._build_tool_group,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=active_actions,
                     active_modifiers=sorted(m.value for m in act_frame.active_modifiers),
                     capture_active=False,

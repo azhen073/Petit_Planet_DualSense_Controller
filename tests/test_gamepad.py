@@ -4441,14 +4441,24 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         frame(1.0)
         self.assertIn((alt, True), events)
         events.clear()
-        # 聊天 Enter 触发：Alt 必须先松，再按 Enter，避免被系统当成 Alt+Enter。
+        # 聊天 Enter 触发：本帧必须先松开 Alt 且绝不与 Enter 同帧按下（避免 Alt+Enter 变视窗）。
         frame(1.01, ("chat",))
-        self.assertEqual(events[0], (alt, False))
-        self.assertIn((enter, True), events)
-        self.assertLess(events.index((alt, False)), events.index((enter, True)))
-        # Enter 结束后，显示鼠标逻辑可以重新按住 Alt。
+        self.assertEqual(events, [(alt, False)])
+        # 安全等待窗口内，既不按 Enter 也不重新按回 Alt。
         events.clear()
-        frame(1.20)
+        frame(1.03)
+        self.assertEqual(events, [])
+        # 跨过前置安全帧间隔（>=55ms）后，发出干净的 Enter 按下，Alt 保持抬起。
+        frame(1.07)
+        self.assertIn((enter, True), events)
+        self.assertNotIn((alt, True), events)
+        # Enter 释放并经过后置宽限期后，底层若调用方仍显式要求 hold_alt_override 才可恢复。
+        events.clear()
+        frame(1.13)
+        self.assertIn((enter, False), events)
+        self.assertNotIn((alt, True), events)
+        events.clear()
+        frame(1.22)
         self.assertIn((alt, True), events)
 
     def test_absolute_move_maps_negative_virtual_desktop_origin(self):

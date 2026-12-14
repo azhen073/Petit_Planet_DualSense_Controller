@@ -16,7 +16,9 @@ from gamepad.bindings import BINDINGS_SCHEMA_VERSION, BindingStore
 from gamepad.daemon import Daemon, Hub
 from gamepad.engine import ConfigStore, Engine, EngineConfig, apply_radial_deadzone
 from gamepad.haptic_config import HapticStore
+from gamepad.hid_native import DUALSENSE_PIDS, SONY_VID
 from gamepad.hud_config import HudConfigStore
+from gamepad.input_mode import PETITPAD_EXTRA_INFO
 from gamepad.model import Button, Device, Kind, Reading
 from gamepad import sink as sm
 
@@ -173,6 +175,227 @@ class GameplayFixesTests(unittest.TestCase):
         self.assertLess(c2.look_x, c3.look_x)
         c_stop = eng.step(Reading(connected=True, right_x=0.0), dt=1.0 / 120.0)
         self.assertEqual(c_stop.look_x, 0.0)
+
+    def _make_daemon(self, root: Path, *, dualsense: bool = True) -> tuple[Daemon, Device]:
+        daemon = Daemon(
+            hub=Hub(),
+            store=BindingStore(root / "bindings.json"),
+            haptic_store=HapticStore(root / "haptics.json"),
+            config_store=ConfigStore(root / "config.json"),
+            hud_config_store=HudConfigStore(root / "hud_config.json"),
+        )
+        daemon.engine.config.menu_navigation = False
+        daemon.engine.config.target_any_window = True
+        daemon._maybe_switch_xinput_slot = lambda *_a: False
+        if dualsense:
+            dev = Device(
+                index=0, name="DualSense", kind=Kind.PLAYSTATION,
+                vid=SONY_VID, pid=next(iter(DUALSENSE_PIDS)),
+                native_hid=True,
+            )
+        else:
+            dev = Device(index=0, name="Xbox", kind=Kind.XBOX)
+        daemon.devices = [dev]
+        daemon._selected_device_id = dev.device_id
+        return daemon, dev
+
+    def test_chat_enter_exits_mouse_mode_with_safe_gap_and_never_reholds_alt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _dev = self._make_daemon(Path(tmp), dualsense=True)
+            events: list[tuple[int, bool]] = []
+            daemon.sink._key = lambda vk, down: (events.append((vk, down)), True)[1]
+            daemon.sink._mouse_button = lambda which, down: True
+            daemon.sink._move = lambda dx, dy: True
+            alt, enter = sm.VK["LALT"], sm.VK["ENTER"]
+
+            with mock.patch("gamepad.daemon.time.monotonic") as clock:
+                # 1) Turn on R3 mouse mode AND DualSense touchpad mouse mode -> LALT held
+                daemon.touchpad.set_mode("mouse")
+                daemon._mouse_mode = True
+                clock.return_value = 10.00
+                daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+                daemon.step(1 / 120)
+                self.assertIn((alt, True), events)
+                events.clear()
+
+                # 2) Trigger chat via L1 + Triangle (l1+north -> chat -> ENTER)
+                clock.return_value = 10.02
+                daemon.manager.read = lambda _d: Reading(
+                    connected=True, kind=Kind.PLAYSTATION,
+                    pressed=frozenset({Button.L1, Button.NORTH}),
+                )
+                daemon.step(1 / 120)
+                # Both mouse modes exit immediately; ONLY LALT UP is emitted on this frame!
+                self.assertFalse(daemon._mouse_mode)
+                self.assertEqual(daemon.touchpad.mode, "gesture")
+                self.assertEqual(events, [(alt, False)])
+
+                # 3) Mid-guard wait (20ms later): neither ENTER nor LALT pressed
+                events.clear()
+                clock.return_value = 10.04
+                daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+                daemon.step(1 / 120)
+                self.assertEqual(events, [])
+
+                # 4) After >=55ms clean gap: ENTER is pressed cleanly without LALT
+                clock.return_value = 10.08
+                daemon.step(1 / 120)
+                self.assertEqual(events, [(enter, True)])
+
+                # 5) After ENTER releases & long afterward: LALT is NEVER re-pressed so typing works!
+                events.clear()
+                clock.return_value = 10.14
+                daemon.step(1 / 120)
+                self.assertEqual(events, [(enter, False)])
+
+                events.clear()
+                clock.return_value = 10.50
+                daemon.step(1 / 120)
+                self.assertEqual(events, [])
+                self.assertNotIn(alt, daemon.sink._keys)
+
+    def test_chat_enter_queued_behind_prior_pulse_keeps_alt_suppressed_throughout(self) -> None:
+        sink = sm.InputSink()
+        events: list[tuple[int, bool]] = []
+        sink._key = lambda vk, down: (events.append((vk, down)), True)[1]
+        sink._mouse_button = lambda which, down: True
+        sink._move = lambda dx, dy: True
+        alt, enter = sm.VK["LALT"], sm.VK["ENTER"]
+
+        # Hold LALT + start a bag ('E') pulse right before chat
+        sink.apply_actions(
+            move_x=0, move_y=0, look_x=0, look_y=0,
+            held_actions=frozenset(), tapped_actions=frozenset({"bag"}),
+            hold_alt_override=True, allow_any_window=True, now=1.00,
+        )
+        self.assertIn((alt, True), events)
+        events.clear()
+
+        # Trigger chat while 'E' pulse is still active: LALT must drop immediately and stay down
+        # until AFTER ENTER finishes (never re-press LALT during ENTER!)
+        sink.apply_actions(
+            move_x=0, move_y=0, look_x=0, look_y=0,
+            held_actions=frozenset(), tapped_actions=frozenset({"chat"}),
+            hold_alt_override=True, allow_any_window=True, now=1.01,
+        )
+        self.assertIn((alt, False), events)
+        self.assertNotIn((enter, True), events)
+
+        for step_t in (1.03, 1.06, 1.09, 1.11, 1.13, 1.15):
+            sink.apply_actions(
+                move_x=0, move_y=0, look_x=0, look_y=0,
+                held_actions=frozenset(), tapped_actions=frozenset(),
+                hold_alt_override=True, allow_any_window=True, now=step_t,
+            )
+            # Invariant: LALT and ENTER are NEVER simultaneously held!
+            self.assertFalse(alt in sink._keys and enter in sink._keys)
+
+        self.assertIn((enter, True), events)
+        self.assertIn((enter, False), events)
+
+    def test_physical_keyboard_exits_mouse_mode_and_ignores_synthetic_sendinput(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _dev = self._make_daemon(Path(tmp), dualsense=True)
+            events: list[tuple[int, bool]] = []
+            daemon.sink._key = lambda vk, down: (events.append((vk, down)), True)[1]
+            daemon.sink._mouse_button = lambda which, down: True
+            daemon.sink._move = lambda dx, dy: True
+            alt = sm.VK["LALT"]
+
+            daemon._mouse_mode = True
+            daemon.touchpad.set_mode("mouse")
+            daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+            daemon.step(1 / 120)
+            self.assertIn(alt, daemon.sink._keys)
+            events.clear()
+
+            # Synthetic SendInput (is_hardware=False or PETITPAD_EXTRA_INFO) MUST NOT exit mouse mode
+            daemon.hud.input_mode.note_raw_kbm_event(
+                is_hardware=False, extra_info=0, kind="keyboard", vkey=0x41, now=2.0
+            )
+            daemon.hud.input_mode.note_raw_kbm_event(
+                is_hardware=True, extra_info=PETITPAD_EXTRA_INFO, kind="keyboard", vkey=0x41, now=2.01
+            )
+            self.assertTrue(daemon._mouse_mode)
+            self.assertEqual(daemon.touchpad.mode, "mouse")
+            self.assertIn(alt, daemon.sink._keys)
+
+            # Real physical keyboard typing ('A' = 0x41) MUST immediately exit both mouse modes & release LALT
+            daemon.hud.input_mode.note_raw_kbm_event(
+                is_hardware=True, extra_info=0, kind="keyboard", vkey=0x41, now=2.05
+            )
+            self.assertFalse(daemon._mouse_mode)
+            self.assertEqual(daemon.touchpad.mode, "gesture")
+            self.assertNotIn(alt, daemon.sink._keys)
+            self.assertEqual(events, [(alt, False)])
+
+    def test_unified_r3_and_touchpad_mouse_mode_exit_prevents_stuck_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _dev = self._make_daemon(Path(tmp), dualsense=True)
+            daemon.sink._key = lambda vk, down: True
+            daemon.sink._mouse_button = lambda which, down: True
+            daemon.sink._move = lambda dx, dy: True
+
+            # Case 1: Enter via DualSense touchpad -> press R3 ONCE exits BOTH & releases LALT
+            daemon.touchpad.set_mode("mouse")
+            daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+            daemon.step(1 / 120)
+            self.assertIn(sm.VK["LALT"], daemon.sink._keys)
+
+            daemon.manager.read = lambda _d: Reading(
+                connected=True, kind=Kind.PLAYSTATION, pressed=frozenset({Button.R3})
+            )
+            daemon.step(1 / 120)
+            self.assertFalse(daemon._mouse_mode)
+            self.assertEqual(daemon.touchpad.mode, "gesture")
+            self.assertNotIn(sm.VK["LALT"], daemon.sink._keys)
+
+            # Release R3
+            daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+            daemon.step(1 / 120)
+
+            # Case 2: Enter via R3 -> click DualSense touchpad ONCE exits BOTH & releases LALT
+            daemon.manager.read = lambda _d: Reading(
+                connected=True, kind=Kind.PLAYSTATION, pressed=frozenset({Button.R3})
+            )
+            daemon.step(1 / 120)
+            self.assertTrue(daemon._mouse_mode)
+            self.assertIn(sm.VK["LALT"], daemon.sink._keys)
+
+            daemon.manager.read = lambda _d: Reading(
+                connected=True, kind=Kind.PLAYSTATION, pressed=frozenset({Button.TOUCHPAD})
+            )
+            daemon.step(1 / 120)
+            self.assertFalse(daemon._mouse_mode)
+            self.assertEqual(daemon.touchpad.mode, "gesture")
+            self.assertNotIn(sm.VK["LALT"], daemon.sink._keys)
+
+    def test_focus_loss_exits_mouse_mode_so_alt_never_reengages_on_return(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon, _dev = self._make_daemon(Path(tmp), dualsense=True)
+            daemon.engine.config.target_any_window = False
+            daemon.sink._key = lambda vk, down: True
+            daemon.sink._mouse_button = lambda which, down: True
+            daemon.sink._move = lambda dx, dy: True
+            daemon.manager.read = lambda _d: Reading(connected=True, kind=Kind.PLAYSTATION)
+
+            with mock.patch.object(sm, "is_game_foreground", return_value=True):
+                daemon._mouse_mode = True
+                daemon.touchpad.set_mode("mouse")
+                daemon.step(1 / 120)
+                self.assertIn(sm.VK["LALT"], daemon.sink._keys)
+
+            # Game loses foreground (e.g. Alt+Tab / window switch) -> exits BOTH mouse modes
+            with mock.patch.object(sm, "is_game_foreground", return_value=False):
+                daemon.step(1 / 120)
+                self.assertFalse(daemon._mouse_mode)
+                self.assertEqual(daemon.touchpad.mode, "gesture")
+                self.assertNotIn(sm.VK["LALT"], daemon.sink._keys)
+
+            # Game returns to foreground -> LALT stays OFF so right-stick rotates 3D camera immediately
+            with mock.patch.object(sm, "is_game_foreground", return_value=True):
+                daemon.step(1 / 120)
+                self.assertNotIn(sm.VK["LALT"], daemon.sink._keys)
 
 
 if __name__ == "__main__":
