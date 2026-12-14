@@ -344,10 +344,14 @@ class TargetTracker:
                 self._tracks[tid] = tr
                 used_tracks.add(tid)
 
-        # Age unmatched tracks and prune disappeared icons promptly
+        # Age unmatched tracks: unconfirmed candidates MUST hit consecutively (reset/drop on any miss),
+        # while confirmed targets tolerate up to max_miss_frames to prevent flicker.
         for tid in list(self._tracks):
             if tid not in used_tracks:
                 tr = self._tracks[tid]
+                if not tr.confirmed:
+                    del self._tracks[tid]
+                    continue
                 tr.missed_frames += 1
                 if tr.missed_frames > self.max_miss_frames:
                     del self._tracks[tid]
@@ -407,19 +411,39 @@ class UiRecognizer:
                     gray = np.asarray(pil, dtype=np.float32) / 255.0
                 except Exception:
                     continue
-                base_res = entry.get("base_resolution") or [1920, 1080]
-                scales = tuple(float(s) for s in (entry.get("scales") or (0.85, 1.0, 1.15)))
-                loaded.append(
-                    UiTemplate(
-                        template_id=str(entry.get("id") or img_path.stem),
-                        key_token=key_token,
-                        gray=gray,
-                        base_resolution=(int(base_res[0]), int(base_res[1])),
-                        scales=scales,
-                        min_confidence=float(entry.get("min_confidence", 0.85)),
-                        scene_hint=str(entry.get("scene_hint") or "").upper(),
+                try:
+                    base_res = entry.get("base_resolution")
+                    if isinstance(base_res, (list, tuple)) and len(base_res) >= 2:
+                        rw, rh = int(base_res[0]), int(base_res[1])
+                        res_tuple = (rw, rh) if rw >= 16 and rh >= 16 else (1920, 1080)
+                    else:
+                        res_tuple = (1920, 1080)
+
+                    raw_scales = entry.get("scales")
+                    if isinstance(raw_scales, (list, tuple)):
+                        parsed_scales = tuple(
+                            float(s) for s in raw_scales
+                            if isinstance(s, (int, float)) and 0.1 <= float(s) <= 4.0
+                        )
+                    else:
+                        parsed_scales = ()
+                    scales = parsed_scales or (0.85, 1.0, 1.15)
+
+                    raw_conf = entry.get("min_confidence", 0.85)
+                    min_conf = max(0.1, min(0.999, float(raw_conf)))
+                    loaded.append(
+                        UiTemplate(
+                            template_id=str(entry.get("id") or img_path.stem),
+                            key_token=key_token,
+                            gray=gray,
+                            base_resolution=res_tuple,
+                            scales=scales,
+                            min_confidence=min_conf,
+                            scene_hint=str(entry.get("scene_hint") or "").upper(),
+                        )
                     )
-                )
+                except (ValueError, TypeError, IndexError):
+                    continue
         self.templates = loaded
         return len(loaded)
 

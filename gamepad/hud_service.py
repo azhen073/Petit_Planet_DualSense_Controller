@@ -21,7 +21,7 @@ from .hud_engine import HoldProgressTracker, build_hud_items, scene_title
 from .hud_overlay import NativeOverlayRenderer, OverlayRenderFrame
 from .hud_recognition import UiRecognizer
 from .input_mode import InputModeDetector
-from .model import Device, Reading
+from .model import Device, Kind, Reading
 from .sink import game_window_metrics
 
 
@@ -106,6 +106,7 @@ class HudService:
         self._build_mode = False
         self._build_tool_group = 0
         self._nintendo_confirm_east = False
+        self._switch_swap_active = False
         self._window_metrics: dict[str, Any] = game_window_metrics(0)
         self._latest_items: list[dict[str, Any]] = []
         self._latest_covers: list[dict[str, Any]] = []
@@ -143,6 +144,8 @@ class HudService:
                 self._allow_native = bool(enable_native)
                 self.overlay._allow_native = self._allow_native
                 self.input_mode._enable_raw_input = bool(self._allow_native and sys.platform == "win32")
+                if hasattr(self.capturer, "set_allow_native"):
+                    self.capturer.set_allow_native(self._allow_native)
             self._stop_event.clear()
             self._running = True
 
@@ -185,6 +188,34 @@ class HudService:
         """Called by InputSink._send() whenever PetitPad emits a synthetic SendInput event."""
         self.input_mode.note_synthetic_output()
 
+    def clear_input(
+        self,
+        *,
+        device: Device | None = None,
+        all_devices: list[Device] | tuple[Device, ...] = (),
+        game_hwnd: int = 0,
+        game_running: bool = False,
+        foreground: bool = False,
+        now: float | None = None,
+    ) -> None:
+        """Clear live button highlights, active actions, and hold rings on pause/disconnect/capture."""
+        try:
+            ts = time.monotonic() if now is None else float(now)
+            if device is not None or all_devices:
+                self.detector.update(device, all_devices, None, now=ts)
+            with self._lock:
+                self._pressed_physical = frozenset()
+                self._active_modifiers_physical = frozenset()
+                self._active_actions = frozenset()
+                self._switch_swap_active = False
+                self.hold_tracker.reset()
+                if not game_running:
+                    self._window_metrics = {**self._window_metrics, "running": False, "foreground": False, "hwnd": 0}
+                elif game_hwnd:
+                    self._window_metrics = {**self._window_metrics, "running": True, "foreground": bool(foreground), "hwnd": int(game_hwnd)}
+        except Exception as exc:
+            self._record_error("clear_input", exc)
+
     def publish_input(
         self,
         *,
@@ -210,8 +241,26 @@ class HudService:
 
             phys_pressed = frozenset(p for b in pressed_buttons if (p := to_physical(b)) is not None)
             phys_mods = frozenset(p for b in active_modifiers if (p := to_physical(b)) is not None)
+            stick_or_trigger_active = bool(
+                reading is not None
+                and reading.connected
+                and getattr(reading, "data_ok", True)
+                and (
+                    abs(reading.left_x) > 0.25
+                    or abs(reading.left_y) > 0.25
+                    or abs(reading.right_x) > 0.25
+                    or abs(reading.right_y) > 0.25
+                    or reading.left_trigger > 0.20
+                    or reading.right_trigger > 0.20
+                    or getattr(reading, "touch_active", False)
+                )
+            )
+            is_switch_dev = bool(
+                (reading is not None and reading.kind == Kind.SWITCH)
+                or (device is not None and device.kind == Kind.SWITCH)
+            )
             with self._lock:
-                if phys_pressed or (reading is not None and reading.connected and (abs(reading.left_x) > 0.25 or abs(reading.right_x) > 0.25)):
+                if phys_pressed or stick_or_trigger_active:
                     self._last_input_mono = ts
                 self._pressed_physical = phys_pressed
                 self._active_modifiers_physical = phys_mods
@@ -219,6 +268,7 @@ class HudService:
                 self._build_mode = bool(build_mode)
                 self._build_tool_group = int(build_tool_group) % 3
                 self._nintendo_confirm_east = bool(nintendo_confirm_east)
+                self._switch_swap_active = bool(nintendo_confirm_east and is_switch_dev)
                 if not game_running:
                     self._window_metrics = {**self._window_metrics, "running": False, "foreground": False, "hwnd": 0}
                 elif game_hwnd:
@@ -255,13 +305,18 @@ class HudService:
             with self._lock:
                 metrics = dict(self._window_metrics)
 
-        # Poll native overlay stats for Esc exit or interactive drag deltas
-        ov_stats = self.overlay.stats()
-        if ov_stats.get("edit_exit_requested"):
+        # Consume native overlay edit-mode events through dedicated single-consumer API so
+        # read-only /api/hud/state polling can never steal Esc exit or drag deltas.
+        edit_ev = (
+            self.overlay.consume_edit_events()
+            if hasattr(self.overlay, "consume_edit_events")
+            else self.overlay.stats()
+        )
+        if edit_ev.get("edit_exit_requested"):
             with self._lock:
                 self._edit_mode = False
-        drag_dx = float(ov_stats.get("drag_dx") or 0.0)
-        drag_dy = float(ov_stats.get("drag_dy") or 0.0)
+        drag_dx = float(edit_ev.get("drag_dx") or 0.0)
+        drag_dy = float(edit_ev.get("drag_dy") or 0.0)
         if abs(drag_dx) > 0.5 or abs(drag_dy) > 0.5:
             scale = max(0.5, float(metrics.get("scale", 1.0)) * float(hud_cfg.get("scale", 1.0)))
             cur_layout = hud_cfg["layout"]
@@ -287,8 +342,31 @@ class HudService:
             build_mode = self._build_mode
             tool_group = self._build_tool_group
             nintendo_east = self._nintendo_confirm_east
+            switch_swap_active = self._switch_swap_active
             edit_mode = self._edit_mode
             last_input = self._last_input_mono
+
+        theme = det_state["active_theme"]
+        variant = det_state["active_variant"]
+        if switch_swap_active and theme != "switch":
+            # User forced a non-Switch glyph theme while playing with Nintendo confirm-east swap:
+            # align pressed/modifier buttons to BindingResolver's logical face mapping to avoid double-highlight.
+            def _swap_se(btns: frozenset[PhysicalButton]) -> frozenset[PhysicalButton]:
+                if PhysicalButton.FACE_SOUTH not in btns and PhysicalButton.FACE_EAST not in btns:
+                    return btns
+                s = set(btns)
+                has_s = PhysicalButton.FACE_SOUTH in s
+                has_e = PhysicalButton.FACE_EAST in s
+                s.discard(PhysicalButton.FACE_SOUTH)
+                s.discard(PhysicalButton.FACE_EAST)
+                if has_e:
+                    s.add(PhysicalButton.FACE_SOUTH)
+                if has_s:
+                    s.add(PhysicalButton.FACE_EAST)
+                return frozenset(s)
+
+            pressed = _swap_se(pressed)
+            active_mods = _swap_se(active_mods)
 
         hold_progress = self.hold_tracker.update(pressed, now)
 
@@ -301,8 +379,6 @@ class HudService:
         idle_hidden = bool(auto_hide_s > 0.0 and last_input > 0.0 and (now - last_input) > auto_hide_s and not edit_mode)
         visible = bool(enabled and win_ok and fg_ok and not kbm_hidden and not idle_hidden)
 
-        theme = det_state["active_theme"]
-        variant = det_state["active_variant"]
         cw = max(320, int(metrics.get("width") or 1280))
         ch = max(200, int(metrics.get("height") or 720))
         dpi_scale = float(metrics.get("scale") or 1.0)

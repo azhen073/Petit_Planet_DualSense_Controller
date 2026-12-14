@@ -42,8 +42,9 @@ class WindowCapturer:
     MAX_BUFFER_BYTES = 1920 * 1080 * 4  # 8 MB reusable BGRA staging buffer
 
     def __init__(self, *, allow_native: bool = True) -> None:
-        self._lib = _load_hud_dll() if allow_native else None
-        self._buf = (ctypes.c_uint8 * self.MAX_BUFFER_BYTES)() if self._lib is not None else None
+        self._allow_native = bool(allow_native)
+        self._lib = None
+        self._buf = None
         self._frames = 0
         self._fps = 0.0
         self._fps_window_start = time.monotonic()
@@ -51,7 +52,27 @@ class WindowCapturer:
         self._last_ms = 0.0
         self._last_error = ""
         self._last_size = (0, 0)
-        self._backend = "PetitHud PrintWindow (Client)" if self._lib is not None else "PIL Client Fallback"
+        self._backend = "PIL Client Fallback"
+        self.set_allow_native(self._allow_native)
+
+    def set_allow_native(self, allow_native: bool) -> bool:
+        """Enable or disable native PetitHud.dll window capture (required for Pillow-free Lite builds)."""
+        self._allow_native = bool(allow_native)
+        if not self._allow_native:
+            self._lib = None
+            self._buf = None
+            self._backend = "PIL Client Fallback"
+            return False
+        if self._lib is None:
+            self._lib = _load_hud_dll()
+        if self._lib is not None:
+            if self._buf is None:
+                self._buf = (ctypes.c_uint8 * self.MAX_BUFFER_BYTES)()
+            self._backend = "PetitHud PrintWindow (Client)"
+            return True
+        self._buf = None
+        self._backend = "PIL Client Fallback"
+        return False
 
     def capture(
         self,

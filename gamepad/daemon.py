@@ -474,11 +474,43 @@ class Daemon:
         finally:
             self._op_lock.release()
 
+    @staticmethod
+    def _unswap_nintendo_buttons(buttons: frozenset[Button]) -> frozenset[Button]:
+        """把 Switch 东侧确认模式下的逻辑 SOUTH/EAST 还原为真实物理键位供 HUD 高亮。"""
+        if Button.SOUTH not in buttons and Button.EAST not in buttons:
+            return buttons
+        out = set(buttons)
+        has_south = Button.SOUTH in out
+        has_east = Button.EAST in out
+        out.discard(Button.SOUTH)
+        out.discard(Button.EAST)
+        if has_east:
+            out.add(Button.SOUTH)
+        if has_south:
+            out.add(Button.EAST)
+        return frozenset(out)
+
+    def _clear_hud_input_locked(self, device, gstat: dict | None = None, now: float | None = None) -> None:
+        """在暂停/断连/数据过期/录键时清空 HUD 的实时按键高亮与活动动作（故障隔离）。"""
+        try:
+            gs = gstat if isinstance(gstat, dict) else self._cached_game_status
+            self.hud.clear_input(
+                device=device,
+                all_devices=self.devices,
+                game_hwnd=int(gs.get("game_hwnd", 0) or 0),
+                game_running=bool(gs.get("game_running")),
+                foreground=bool(gs.get("foreground")),
+                now=now,
+            )
+        except Exception:
+            pass
+
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
         self.sink.release_all()
         self._reset_pipeline_locked()
         self.haptic_runtime.reset()
+        self._clear_hud_input_locked(self._device())
         if self.feedback is not None:
             self.feedback.invalidate()
         if not self._is_dualsense(self._device()):
@@ -869,41 +901,66 @@ class Daemon:
             "config": updated,
         }
 
-    def _apply_build_toggle(self, held: set[str], tapped: set[str]) -> None:
-        """管理建造模式键位层与工具组切换：
-        - 按 Y/△ (planet_build -> 发 K 打开星球建设) 自动进入建造键位层；
-        - 建造模式下长按 B (phone -> Esc) 或 close_ui 自动退出建造键位层；
-        - 长按十字键 ← (build_toggle) 保留为手动切换/纠偏开关；
-        - 点按 RB (build_tool_cycle) 循环道路/印花 → 河流 → 山体工具组。
-        """
+    def _sync_build_mode_locked(
+        self,
+        *,
+        toggling: bool,
+        cycling: bool,
+        held: set[str] | frozenset[str],
+        tapped: set[str] | frozenset[str],
+        delivered: bool,
+        menu: bool = False,
+    ) -> None:
+        """仅在菜单过滤之后、确认输入真实送达前台游戏时同步建造模式与工具组。"""
+        opened_build = (not menu) and ("planet_build" in tapped)
+        exiting_build = self._build_mode and ("phone" in held or "close_ui" in tapped)
+
+        if toggling:
+            if delivered and not menu and not self._build_toggle_latched:
+                self._build_toggle_latched = True
+                self._build_mode = not self._build_mode
+                self.hub.publish(build_mode=self._build_mode)
+        else:
+            self._build_toggle_latched = False
+            if delivered:
+                if opened_build and not self._build_mode:
+                    self._build_mode = True
+                    self.hub.publish(build_mode=True)
+                elif exiting_build:
+                    self._build_mode = False
+                    self.hub.publish(build_mode=False)
+
+        if cycling:
+            if delivered and not menu and not self._tool_cycle_latched:
+                self._tool_cycle_latched = True
+                self._build_tool_group = (self._build_tool_group + 1) % 3
+                self.hub.publish(build_tool_group=self._build_tool_group)
+        else:
+            self._tool_cycle_latched = False
+
+    def _apply_build_toggle(
+        self,
+        held: set[str],
+        tapped: set[str],
+        *,
+        delivered: bool = True,
+        menu: bool = False,
+    ) -> None:
+        """兼容直调接口：剥离建造切换动作并同步建造模式与工具组。"""
         toggling = "build_toggle" in held or "build_toggle" in tapped
         cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
-        opened_build = "planet_build" in tapped
-        exiting_build = self._build_mode and ("phone" in held or "close_ui" in tapped)
         held.discard("build_toggle")
         tapped.discard("build_toggle")
         held.discard("build_tool_cycle")
         tapped.discard("build_tool_cycle")
-
-        if toggling and not self._build_toggle_latched:
-            self._build_toggle_latched = True
-            self._build_mode = not self._build_mode
-            self.hub.publish(build_mode=self._build_mode)
-        elif not toggling:
-            self._build_toggle_latched = False
-            if opened_build and not self._build_mode:
-                self._build_mode = True
-                self.hub.publish(build_mode=True)
-            elif exiting_build:
-                self._build_mode = False
-                self.hub.publish(build_mode=False)
-
-        if cycling and not self._tool_cycle_latched:
-            self._tool_cycle_latched = True
-            self._build_tool_group = (self._build_tool_group + 1) % 3
-            self.hub.publish(build_tool_group=self._build_tool_group)
-        elif not cycling:
-            self._tool_cycle_latched = False
+        self._sync_build_mode_locked(
+            toggling=toggling,
+            cycling=cycling,
+            held=held,
+            tapped=tapped,
+            delivered=delivered,
+            menu=menu,
+        )
 
     def _route_menu_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -1029,6 +1086,7 @@ class Daemon:
             if device is None or not self.enabled:
                 self._invalidate_held_keys_locked()
                 self._release_outputs_locked()
+                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict() if device is not None else None,
@@ -1060,6 +1118,7 @@ class Daemon:
                 else:
                     self._release_outputs_locked()
                 self._reset_pipeline_locked()
+                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1094,6 +1153,7 @@ class Daemon:
                 # 键鼠、清待发点击与组合键状态；旧按住键记录为 stale，恢复后
                 # 必须先松开再按下才重新触发。
                 self._invalidate_held_keys_locked()
+                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1126,6 +1186,7 @@ class Daemon:
                     self.feedback.invalidate()
                 if self.sink.active:
                     self.sink.release_all()
+                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1190,8 +1251,15 @@ class Daemon:
 
             tapped = set(act_frame.tapped_actions)
             held = set(act_frame.held_actions)
-            self._apply_build_toggle(held, tapped)
             tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
+            # 在菜单过滤后再提取手动建造切换/切组，且把状态翻转推迟到 sink.apply_actions
+            # 确认前台送达之后，避免对话菜单内按 Y 或游戏在后台时误切建造模式。
+            build_toggling = "build_toggle" in held or "build_toggle" in tapped
+            build_cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
+            held.discard("build_toggle")
+            tapped.discard("build_toggle")
+            held.discard("build_tool_cycle")
+            tapped.discard("build_tool_cycle")
             # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
             # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
             # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走
@@ -1236,6 +1304,15 @@ class Daemon:
                 dt=dt,
                 now=now,
             )
+            delivered = bool(sent and self.sink.last_send_ok)
+            self._sync_build_mode_locked(
+                toggling=build_toggling,
+                cycling=build_cycling,
+                held=held,
+                tapped=frame_input["tapped_actions"],
+                delivered=delivered,
+                menu=menu,
+            )
             if not frame_input["allow_any_window"]:
                 if not sent and self._was_game_sent:
                     # 游戏窗口失去前台（切屏 / 窗口模式切换等）：sink 已松键，这里同步
@@ -1271,13 +1348,16 @@ class Daemon:
                     active_tool=str(self.haptic_store.config.get("active_tool", "")),
                     now=now,
                 )
+                switch_swapped = bool(self.engine.config.nintendo_confirm_east and reading.kind == Kind.SWITCH)
+                hud_pressed = self._unswap_nintendo_buttons(cmd.pressed) if switch_swapped else cmd.pressed
+                hud_mods = self._unswap_nintendo_buttons(act_frame.active_modifiers) if switch_swapped else act_frame.active_modifiers
                 self.hud.publish_input(
                     device=device,
                     all_devices=self.devices,
                     reading=reading,
-                    pressed_buttons=cmd.pressed,
+                    pressed_buttons=hud_pressed,
                     active_actions=frozenset(held | frame_input["tapped_actions"]),
-                    active_modifiers=act_frame.active_modifiers,
+                    active_modifiers=hud_mods,
                     build_mode=self._build_mode,
                     build_tool_group=self._build_tool_group,
                     nintendo_confirm_east=self.engine.config.nintendo_confirm_east,

@@ -193,6 +193,14 @@ def _load_hud_dll(dll_path: Path | None = None):
     lib.hud_overlay_update.restype = ctypes.c_int32
     lib.hud_overlay_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(HudOverlayStats)]
     lib.hud_overlay_stats.restype = ctypes.c_int32
+    if hasattr(lib, "hud_overlay_consume_edit_events"):
+        lib.hud_overlay_consume_edit_events.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.hud_overlay_consume_edit_events.restype = ctypes.c_int32
     lib.hud_capture_window_roi.argtypes = [
         ctypes.c_uint64,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
@@ -405,4 +413,33 @@ class NativeOverlayRenderer:
             "drag_dy": float(st.drag_dy),
             "backend": str(st.backend_name),
             "error": self._error,
+        }
+
+    def consume_edit_events(self) -> dict[str, Any]:
+        """Atomically consume pending overlay edit-mode exit & drag deltas (single-consumer API)."""
+        if self._lib is None or self._handle is None:
+            return {"edit_exit_requested": False, "drag_dx": 0.0, "drag_dy": 0.0}
+        if hasattr(self._lib, "hud_overlay_consume_edit_events"):
+            exit_req = ctypes.c_int32(0)
+            drag_dx = ctypes.c_float(0.0)
+            drag_dy = ctypes.c_float(0.0)
+            ok = self._lib.hud_overlay_consume_edit_events(
+                ctypes.c_void_p(self._handle),
+                ctypes.byref(exit_req),
+                ctypes.byref(drag_dx),
+                ctypes.byref(drag_dy),
+            )
+            if ok:
+                return {
+                    "edit_exit_requested": bool(exit_req.value),
+                    "drag_dx": float(drag_dx.value),
+                    "drag_dy": float(drag_dy.value),
+                }
+            return {"edit_exit_requested": False, "drag_dx": 0.0, "drag_dy": 0.0}
+        # Backwards fallback for older DLL builds without hud_overlay_consume_edit_events
+        st = self.stats()
+        return {
+            "edit_exit_requested": bool(st.get("edit_exit_requested", False)),
+            "drag_dx": float(st.get("drag_dx") or 0.0),
+            "drag_dy": float(st.get("drag_dy") or 0.0),
         }

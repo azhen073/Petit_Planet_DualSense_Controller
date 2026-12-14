@@ -44,9 +44,13 @@ $pyiArgs = @(
 )
 
 & (Join-Path $PSScriptRoot "build_haptic_native.ps1")
+& (Join-Path $PSScriptRoot "build_hud_native.ps1")
 $pyiArgs += @("--add-binary", ((Join-Path $Root "build\haptics\PetitAudio.dll") + ";."))
+$pyiArgs += @("--add-binary", ((Join-Path $Root "build\hud\PetitHud.dll") + ";."))
 $pyiArgs += @("--add-data", ((Join-Path $Root "assets\haptics") + ";assets/haptics"))
-$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js", "feedback.js", "feedback.css")
+$pyiArgs += @("--add-data", ((Join-Path $Root "assets\glyphs") + ";assets/glyphs"))
+$pyiArgs += @("--add-data", ((Join-Path $Root "assets\ui_templates") + ";assets/ui_templates"))
+$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js", "feedback.js", "feedback.css", "hud.js", "hud.css")
 foreach ($UiFile in $UiFiles) {
     $pyiArgs += @("--add-data", ((Join-Path $Root "ui\$UiFile") + ";ui"))
 }

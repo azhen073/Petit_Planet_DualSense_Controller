@@ -314,13 +314,27 @@ public:
         out->active = running_.load() ? 1 : 0;
         out->visible = current_visible_.load() ? 1 : 0;
         out->edit_mode = current_edit_mode_.load() ? 1 : 0;
-        out->edit_exit_requested = edit_exit_requested_.exchange(0);
+        // Read-only telemetry: never destructively consume pending edit events here so
+        // workbench /api/hud/state polling cannot steal Esc exit or drag deltas from _sync_once.
+        out->edit_exit_requested = edit_exit_requested_.load();
         out->wda_excluded = wda_excluded_.load() ? 1 : 0;
         out->hardware_accel = hardware_accel_.load() ? 1 : 0;
         out->last_error = last_error_.load();
-        out->drag_dx = drag_dx_.exchange(0.0f);
-        out->drag_dy = drag_dy_.exchange(0.0f);
+        out->drag_dx = drag_dx_.load();
+        out->drag_dy = drag_dy_.load();
         wcscpy_s(out->backend_name, backend_name_);
+    }
+
+    void consume_edit_events(int32_t* out_exit_requested, float* out_drag_dx, float* out_drag_dy) {
+        if (out_exit_requested) {
+            *out_exit_requested = edit_exit_requested_.exchange(0);
+        }
+        if (out_drag_dx) {
+            *out_drag_dx = drag_dx_.exchange(0.0f);
+        }
+        if (out_drag_dy) {
+            *out_drag_dy = drag_dy_.exchange(0.0f);
+        }
     }
 
 private:
@@ -1217,6 +1231,14 @@ __declspec(dllexport) int32_t hud_overlay_update(
 __declspec(dllexport) int32_t hud_overlay_stats(void* handle, HudOverlayStats* out) {
     if (!handle || !out) return 0;
     reinterpret_cast<OverlayInstance*>(handle)->get_stats(out);
+    return 1;
+}
+
+__declspec(dllexport) int32_t hud_overlay_consume_edit_events(
+    void* handle, int32_t* out_exit_requested, float* out_drag_dx, float* out_drag_dy) {
+    if (!handle) return 0;
+    reinterpret_cast<OverlayInstance*>(handle)->consume_edit_events(
+        out_exit_requested, out_drag_dx, out_drag_dy);
     return 1;
 }
 

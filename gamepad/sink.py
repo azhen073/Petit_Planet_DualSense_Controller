@@ -1056,6 +1056,18 @@ class InputSink:
         """是否仍有未确认送达的松键 / 松鼠标事件。"""
         return bool(self._keys or self._left or self._right or self._middle)
 
+    def has_pending_jobs(self) -> bool:
+        """是否有待执行的延迟/排队任务（两阶段聊天 Enter、场景点击、脉冲或连点队列）。"""
+        return bool(
+            self._pending_enter_job is not None
+            or self._context_alt_job is not None
+            or self._context_click_target is not None
+            or self._key_pulse_until
+            or self._key_pulse_queue
+            or self._left_clicks_pending > 0
+            or self._right_clicks_pending > 0
+        )
+
     def release_all_bounded(self, attempts: int = 3) -> bool:
         """退出时的有界松键尝试；返回是否全部释放成功。"""
         for _ in range(max(1, attempts)):
@@ -1206,9 +1218,11 @@ class InputSink:
     ) -> bool:
         """把解析后的游戏动作与触控板鼠标事件同步到前景窗口。"""
         if not allow_any_window and not is_game_foreground():
-            # release_all() 会把 active 置 False；后续帧必须继续按「仍待释放」
-            # 的状态重试，否则首次 keyup/mouseup 失败就永远不再尝试，造成卡键。
-            if self.has_pending_release():
+            # 失焦时：
+            # 1) 取消所有待发送任务（如两阶段延迟 Enter、场景按钮 Alt 等待、脉冲/点击队列），
+            #    避免几秒后切回游戏时突然补发旧回车或旧点击；
+            # 2) 若仍有未确认送达的松键/松鼠标（has_pending_release），继续每帧重试直至释放干净。
+            if self.has_pending_release() or self.has_pending_jobs() or self.active:
                 self.release_all()
             return False
         self.active = True
