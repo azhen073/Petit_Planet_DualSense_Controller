@@ -533,6 +533,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"capture_active": active})
             return
 
+        if path == "/api/context-button/calibrate":
+            owner = self.hub.owner
+            if owner is None or not hasattr(owner, "calibrate_context_button"):
+                self._json({"ok": False, "error": "服务未就绪"}, code=503)
+                return
+            try:
+                res = owner.calibrate_context_button()
+                self._json({"ok": True, **res})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, code=400)
+            return
+
         if path == "/api/shutdown":
             self._json({"ok": True})
             threading.Thread(target=self.hub.request_shutdown, daemon=True).start()

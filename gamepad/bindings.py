@@ -31,8 +31,10 @@ class BindingSaveError(OSError):
 
 DEFAULT_STORE_PATH = persistent_path("bindings.json")
 
-# 键位存档格式版本：v2 起 B 键拆成「短按场景按钮 + 长按手机」，close_ui 默认解绑。
-BINDINGS_SCHEMA_VERSION = 2
+# 键位存档格式版本：
+# v2 起 B 键拆成「短按场景按钮 + 长按手机」，close_ui 默认解绑；
+# v3 补清旧版 v2 存档中残留的「close_ui=east 与 context_exit=east + phone=east 三重重叠」。
+BINDINGS_SCHEMA_VERSION = 3
 
 # 长按判定阈值（秒）：同一物理键上「短按 tap」与「长按 long」的分界。
 # 游戏本体也有「长按触发阈值(秒)」配置（global-metadata.dat 明文），但本地读不到具体值，
@@ -279,10 +281,13 @@ def migrate_legacy_bindings(raw: dict) -> dict:
     if not isinstance(bindings, dict):
         return {**raw, "schema": BINDINGS_SCHEMA_VERSION}
     east = normalize_chord("east")
+    # v1->v2 迁移及 v2->v3 冲突清理：
+    # 只要 close_ui、phone 同占 east，且 context_exit 缺失或同占 east，
+    # 说明短按 B 会同时发 Esc 吞掉场景按钮，自动解绑 close_ui 并保留自定义键位。
     if (
         bindings.get("close_ui") == east
         and bindings.get("phone") == east
-        and "context_exit" not in bindings
+        and bindings.get("context_exit") in (None, "", east)
     ):
         bindings = dict(bindings)
         bindings["close_ui"] = ""

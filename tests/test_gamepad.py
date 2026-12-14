@@ -3087,9 +3087,9 @@ class SupplementSevenActionsTests(unittest.TestCase):
         sink._mouse_button = lambda which, down: True
         sink._move_absolute = lambda x, y: moves.append((x, y)) or True
         bounds = (100, 50, 1020, 650)
-        expected_x = 100 + round(920 * sm.CONTEXT_BUTTON_X)
-        expected_y = 50 + round(600 * sm.CONTEXT_BUTTON_Y)
+        expected_x, expected_y = sm.resolve_context_button_pos(bounds)
         with mock.patch.object(sm, "foreground_game_client", return_value=bounds), \
+                mock.patch.object(sink, "cursor_visible", return_value=True), \
                 mock.patch.object(sm, "cursor_pos", return_value=(expected_x, expected_y)):
             self._frame(sink, tapped=("context_exit",), now=1.0)
         self.assertEqual(moves, [(expected_x, expected_y)])
@@ -4462,7 +4462,7 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         nx = round(1920 * 65535 / 3839)
         ny = round(100 * 65535 / 1079)
         self.assertEqual((item.mi.dx, item.mi.dy), (nx, ny))
-        self.assertEqual(item.mi.dwFlags, sm.MOUSEEVENTF_MOVE | sm.MOUSEEVENTF_ABSOLUTE)
+        self.assertEqual(item.mi.dwFlags, sm.MOUSEEVENTF_MOVE | sm.MOUSEEVENTF_ABSOLUTE | sm.MOUSEEVENTF_VIRTUALDESK)
 
     def test_context_click_uses_secondary_monitor_bounds(self):
         from gamepad import sink as sm
@@ -4470,10 +4470,10 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         moves = []
         sink._move_absolute = lambda x, y: moves.append((x, y)) or True
         bounds = (-1900, -100, -100, 500)
-        with mock.patch.object(sm, "foreground_game_client", return_value=bounds):
+        with mock.patch.object(sm, "foreground_game_client", return_value=bounds), \
+                mock.patch.object(sink, "cursor_visible", return_value=True):
             sink._click_context_button()
-        expected_x = -1900 + round(1800 * sm.CONTEXT_BUTTON_X)
-        expected_y = -100 + round(600 * sm.CONTEXT_BUTTON_Y)
+        expected_x, expected_y = sm.resolve_context_button_pos(bounds)
         self.assertEqual(moves, [(expected_x, expected_y)])
         self.assertEqual(sink._context_click_target, (bounds, expected_x, expected_y))
 

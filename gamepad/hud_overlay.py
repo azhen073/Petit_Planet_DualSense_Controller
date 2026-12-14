@@ -201,6 +201,14 @@ def _load_hud_dll(dll_path: Path | None = None):
         ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
     ]
     lib.hud_capture_window_roi.restype = ctypes.c_int32
+    if hasattr(lib, "hud_match_template_zncc"):
+        lib.hud_match_template_zncc.argtypes = [
+            ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_float,
+            ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.hud_match_template_zncc.restype = ctypes.c_int32
     return lib
 
 

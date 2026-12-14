@@ -362,6 +362,8 @@ class Daemon:
         self._frame_error_streak = 0
         self._frame_error_logged = 0
         self._profile_cache: dict = {}
+        self._last_hub_publish_at = 0.0
+        self._last_hub_sig: tuple | None = None
         self._cached_game_status: dict = game_status()
         # P1-2：后台低频监控线程是否接管了慢速枚举 / 窗口状态刷新。
         self._bg_monitor_active = False
@@ -767,15 +769,40 @@ class Daemon:
             self._profile_cache[kind] = profile
         return profile
 
-    def _apply_build_toggle(self, held: set[str], tapped: set[str]) -> None:
-        """长按←切建造模式、点按 RB 循环工具组；两类内部动作都不发键，从输出里剔除。
+    def calibrate_context_button(self) -> dict:
+        """把当前系统光标在前景《星布谷地》客户区里的相对位置保存为右上角场景按钮坐标。"""
+        bounds = foreground_game_client()
+        if bounds is None:
+            raise ValueError("请先将《星布谷地》切到前台并把鼠标悬停在右上角按钮上")
+        left, top, right, bottom = bounds
+        h = max(1, bottom - top)
+        cx, cy = cursor_pos()
+        if not (left <= cx <= right and top <= cy <= bottom):
+            raise ValueError("当前鼠标光标不在游戏画面客户区内")
+        right_h = round(max(0.02, min(1.50, (right - cx) / float(h))), 4)
+        top_h = round(max(0.01, min(0.50, (cy - top) / float(h))), 4)
+        updated = self.update_config(
+            {"context_button_right_h": right_h, "context_button_top_h": top_h}
+        )
+        return {
+            "right_h": right_h,
+            "top_h": top_h,
+            "cursor": [cx, cy],
+            "bounds": list(bounds),
+            "config": updated,
+        }
 
-        output 为空串本就不发键；这里显式移除，避免出现在 active_actions 里误导。
-        latch 保证一次动作只翻转一次，松开后才解锁。RB 的组合键（撤销/重做、
-        山体工具）成立时 r1 进入 _modifier_used，点按不会误触发工具组切换。
+    def _apply_build_toggle(self, held: set[str], tapped: set[str]) -> None:
+        """管理建造模式键位层与工具组切换：
+        - 按 Y/△ (planet_build -> 发 K 打开星球建设) 自动进入建造键位层；
+        - 建造模式下长按 B (phone -> Esc) 或 close_ui 自动退出建造键位层；
+        - 长按十字键 ← (build_toggle) 保留为手动切换/纠偏开关；
+        - 点按 RB (build_tool_cycle) 循环道路/印花 → 河流 → 山体工具组。
         """
         toggling = "build_toggle" in held or "build_toggle" in tapped
         cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
+        opened_build = "planet_build" in tapped
+        exiting_build = self._build_mode and ("phone" in held or "close_ui" in tapped)
         held.discard("build_toggle")
         tapped.discard("build_toggle")
         held.discard("build_tool_cycle")
@@ -787,6 +814,12 @@ class Daemon:
             self.hub.publish(build_mode=self._build_mode)
         elif not toggling:
             self._build_toggle_latched = False
+            if opened_build and not self._build_mode:
+                self._build_mode = True
+                self.hub.publish(build_mode=True)
+            elif exiting_build:
+                self._build_mode = False
+                self.hub.publish(build_mode=False)
 
         if cycling and not self._tool_cycle_latched:
             self._tool_cycle_latched = True
@@ -1082,7 +1115,18 @@ class Daemon:
                 ),
                 allow_any_window=self.engine.config.target_any_window,
             )
-            sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)
+            if self._mouse_mode:
+                # R3 全局鼠标模式使用独立的指针速度倍率，与 3D 视角灵敏度解耦。
+                ms = float(self.engine.config.mouse_mode_sensitivity)
+                frame_input["look_x"] = frame_input["look_x"] * ms
+                frame_input["look_y"] = frame_input["look_y"] * ms
+            sent = self.sink.apply_actions(
+                **frame_input,
+                context_button_right_h=self.engine.config.context_button_right_h,
+                context_button_top_h=self.engine.config.context_button_top_h,
+                dt=dt,
+                now=now,
+            )
 
             if self.feedback is not None and self._is_dualsense(device):
                 reader = self.manager.feedback_reader(device)
@@ -1135,26 +1179,42 @@ class Daemon:
             if menu_click and sent and self.sink.last_send_ok:
                 active_actions.append("confirm_click")
             uipi = bool(gstat.get("uipi_blocked") or (not self.sink.last_send_ok and self.sink.last_error == 5))
-            self.hub.publish(
-                enabled=self.enabled,
-                device=device.as_dict(),
-                devices=[d.as_dict() for d in self.devices],
-                profile=self._profile(device.kind).as_dict(),
-                reading=reading.as_dict(),
-                config=self.engine.config.as_dict(),
-                bindings=self.store.bindings,
-                build_overrides=self.store.build_overrides,
-                build_mode=self._build_mode,
-                build_tool_group=self._build_tool_group,
-                touchpad_swipes=self.store.touchpad_swipes,
-                touchpad=self.touchpad.status_dict(),
-                active_actions=active_actions,
-                active_modifiers=sorted(m.value for m in act_frame.active_modifiers),
-                capture_active=False,
-                send_ok=self.sink.last_send_ok,
-                **{**gstat, "uipi_blocked": uipi},
-                **diag,
+            # 120Hz 热路径减压：仅在按键/动作/模式发生变化或距上次发布 ≥16ms（~60Hz）时重构 UI 快照，
+            # 降低 _op_lock 竞争与 Python GC 抖动，让右摇杆视角连续帧更丝滑。
+            hub_sig = (
+                device.device_id,
+                cmd.pressed,
+                tuple(active_actions),
+                act_frame.active_modifiers,
+                self._build_mode,
+                self._build_tool_group,
+                self._mouse_mode,
+                bool(gstat.get("foreground")),
+                self.sink.last_send_ok,
             )
+            if hub_sig != self._last_hub_sig or (now - self._last_hub_publish_at) >= 0.016:
+                self._last_hub_sig = hub_sig
+                self._last_hub_publish_at = now
+                self.hub.publish(
+                    enabled=self.enabled,
+                    device=device.as_dict(),
+                    devices=[d.as_dict() for d in self.devices],
+                    profile=self._profile(device.kind).as_dict(),
+                    reading=reading.as_dict(),
+                    config=self.engine.config.as_dict(),
+                    bindings=self.store.bindings,
+                    build_overrides=self.store.build_overrides,
+                    build_mode=self._build_mode,
+                    build_tool_group=self._build_tool_group,
+                    touchpad_swipes=self.store.touchpad_swipes,
+                    touchpad=self.touchpad.status_dict(),
+                    active_actions=active_actions,
+                    active_modifiers=sorted(m.value for m in act_frame.active_modifiers),
+                    capture_active=False,
+                    send_ok=self.sink.last_send_ok,
+                    **{**gstat, "uipi_blocked": uipi},
+                    **diag,
+                )
 
     def _on_feedback_game_event(self, event_name: str, confidence: float = 1.0) -> None:
         try:

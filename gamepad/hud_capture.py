@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass
+import importlib
 import time
 from typing import Any
 
@@ -111,7 +112,8 @@ class WindowCapturer:
             if bounds is None:
                 return None
             try:
-                from PIL import Image, ImageGrab
+                Image = importlib.import_module("PIL.Image")
+                ImageGrab = importlib.import_module("PIL.ImageGrab")
 
                 left, top, right, bottom = bounds
                 crop_box = (left + roi_x, top + roi_y, left + roi_x + roi_w, top + roi_y + roi_h)

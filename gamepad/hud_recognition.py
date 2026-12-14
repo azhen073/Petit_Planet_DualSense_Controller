@@ -31,8 +31,21 @@ except ImportError:
 
 from .controller_abstraction import BindingResolver
 from .hud_capture import CapturedFrame
-from .hud_overlay import button_visual_kind
+from .hud_overlay import _load_hud_dll, button_visual_kind
 from .storage_paths import user_data_dir
+
+_NATIVE_MATCHER_LIB = None
+_NATIVE_MATCHER_PROBED = False
+
+
+def _native_matcher():
+    global _NATIVE_MATCHER_LIB, _NATIVE_MATCHER_PROBED
+    if not _NATIVE_MATCHER_PROBED:
+        _NATIVE_MATCHER_PROBED = True
+        lib = _load_hud_dll()
+        if lib is not None and hasattr(lib, "hud_match_template_zncc"):
+            _NATIVE_MATCHER_LIB = lib
+    return _NATIVE_MATCHER_LIB
 
 
 def default_templates_root() -> Path:
@@ -436,6 +449,7 @@ class UiRecognizer:
             eff_thresh = max(float(confidence_threshold), float(tpl.min_confidence))
             # Adapt template scale automatically to current game resolution & capture scale
             res_ratio = (frame.client_height / float(max(1, tpl.base_resolution[1]))) * frame.scale_y
+            native_lib = _native_matcher()
             for mul in tpl.scales:
                 scale = res_ratio * mul
                 tw = int(round(tpl.gray.shape[1] * scale))
@@ -443,14 +457,38 @@ class UiRecognizer:
                 if tw < 8 or th < 8 or tw >= gray.shape[1] or th >= gray.shape[0]:
                     continue
                 scaled_tpl = resize_gray(tpl.gray, tw, th)
-                score_map = match_template_zncc(gray, scaled_tpl)
-                if score_map.size == 0:
-                    continue
-                best_idx = int(np.argmax(score_map))
-                my, mx = divmod(best_idx, score_map.shape[1])
-                score = float(score_map[my, mx])
-                if score < eff_thresh:
-                    continue
+                if native_lib is not None and not HAS_OPENCV:
+                    import ctypes
+
+                    img_c = np.ascontiguousarray(gray, dtype=np.float32)
+                    tpl_c = np.ascontiguousarray(scaled_tpl, dtype=np.float32)
+                    ox = ctypes.c_int32(0)
+                    oy = ctypes.c_int32(0)
+                    osc = ctypes.c_float(0.0)
+                    found = native_lib.hud_match_template_zncc(
+                        img_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                        ctypes.c_int32(img_c.shape[1]),
+                        ctypes.c_int32(img_c.shape[0]),
+                        tpl_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                        ctypes.c_int32(tpl_c.shape[1]),
+                        ctypes.c_int32(tpl_c.shape[0]),
+                        ctypes.c_float(eff_thresh),
+                        ctypes.byref(ox),
+                        ctypes.byref(oy),
+                        ctypes.byref(osc),
+                    )
+                    if not found:
+                        continue
+                    mx, my, score = int(ox.value), int(oy.value), float(osc.value)
+                else:
+                    score_map = match_template_zncc(gray, scaled_tpl)
+                    if score_map.size == 0:
+                        continue
+                    best_idx = int(np.argmax(score_map))
+                    my, mx = divmod(best_idx, score_map.shape[1])
+                    score = float(score_map[my, mx])
+                    if score < eff_thresh:
+                        continue
 
                 bg_argb, bg_var, strat = sample_background_strategy(
                     frame.rgb, int(mx), int(my), tw, th, preferred_strategy=preferred_strategy
@@ -546,8 +584,13 @@ class UiRecognizer:
         return covers
 
     def stats(self) -> dict[str, Any]:
+        backend = (
+            "OpenCV TM_CCOEFF_NORMED"
+            if HAS_OPENCV
+            else ("PetitHud C++20 ZNCC" if _native_matcher() is not None else "NumPy FFT ZNCC")
+        )
         return {
-            "backend": "OpenCV TM_CCOEFF_NORMED" if HAS_OPENCV else "NumPy FFT ZNCC",
+            "backend": backend,
             "opencv_available": HAS_OPENCV,
             "template_count": len(self.templates),
             "tracked_targets": [tr.as_dict() for tr in self.tracker.all_tracks()],

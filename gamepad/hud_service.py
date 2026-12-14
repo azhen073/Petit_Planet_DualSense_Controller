@@ -47,6 +47,8 @@ def _process_resource_metrics() -> dict[str, Any]:
         kernel32 = ctypes.WinDLL("kernel32")
         psapi = ctypes.WinDLL("psapi")
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
         proc = kernel32.GetCurrentProcess()
         pmc = PROCESS_MEMORY_COUNTERS(cb=ctypes.sizeof(PROCESS_MEMORY_COUNTERS))
         if psapi.GetProcessMemoryInfo(proc, ctypes.byref(pmc), pmc.cb):

@@ -1313,4 +1313,123 @@ __declspec(dllexport) int32_t hud_abi_version() {
     return 1;
 }
 
+// Fast native C++20 coarse-to-fine ZNCC template matcher (migrated to C++ after benchmark showed
+// NumPy full-frame 1280x720 FFT ZNCC at ~430ms). Evaluates exact ZNCC on 2x-strided coarse grid
+// using integral sums + SIMD-friendly float32 inner loop, then refines top peaks at 1px precision.
+// Returns 1 if best score >= min_score, writing best_x, best_y, best_score.
+__declspec(dllexport) int32_t hud_match_template_zncc(
+    const float* img, int32_t iw, int32_t ih,
+    const float* tpl, int32_t tw, int32_t th,
+    float min_score,
+    int32_t* out_x, int32_t* out_y, float* out_score) {
+    if (!img || !tpl || !out_x || !out_y || !out_score) return 0;
+    if (tw < 4 || th < 4 || tw > iw || th > ih) return 0;
+
+    const int n_pix = tw * th;
+    double tpl_sum = 0.0;
+    for (int i = 0; i < n_pix; ++i) tpl_sum += tpl[i];
+    const float tpl_mean = static_cast<float>(tpl_sum / n_pix);
+
+    std::vector<float> tpl_zm(n_pix);
+    double tpl_sq = 0.0;
+    for (int i = 0; i < n_pix; ++i) {
+        float v = tpl[i] - tpl_mean;
+        tpl_zm[i] = v;
+        tpl_sq += static_cast<double>(v) * v;
+    }
+    const float tpl_norm = static_cast<float>(std::sqrt(tpl_sq));
+    if (tpl_norm < 1e-5f) return 0;
+
+    // 2D prefix sums (integral image) for O(1) window mean & variance
+    const int pw = iw + 1;
+    std::vector<double> sat1(static_cast<size_t>(ih + 1) * pw, 0.0);
+    std::vector<double> sat2(static_cast<size_t>(ih + 1) * pw, 0.0);
+    for (int y = 0; y < ih; ++y) {
+        double row1 = 0.0, row2 = 0.0;
+        const float* src = img + static_cast<size_t>(y) * iw;
+        double* prev1 = sat1.data() + static_cast<size_t>(y) * pw;
+        double* cur1 = prev1 + pw;
+        double* prev2 = sat2.data() + static_cast<size_t>(y) * pw;
+        double* cur2 = prev2 + pw;
+        for (int x = 0; x < iw; ++x) {
+            double v = src[x];
+            row1 += v;
+            row2 += v * v;
+            cur1[x + 1] = prev1[x + 1] + row1;
+            cur2[x + 1] = prev2[x + 1] + row2;
+        }
+    }
+
+    auto eval_zncc = [&](int x, int y) -> float {
+        const size_t r0 = static_cast<size_t>(y) * pw;
+        const size_t r1 = static_cast<size_t>(y + th) * pw;
+        const double s1 = sat1[r1 + x + tw] - sat1[r0 + x + tw] - sat1[r1 + x] + sat1[r0 + x];
+        const double s2 = sat2[r1 + x + tw] - sat2[r0 + x + tw] - sat2[r1 + x] + sat2[r0 + x];
+        const double var = s2 - (s1 * s1) / static_cast<double>(n_pix);
+        if (var <= 1e-6) return -1.0f;
+        const float denom = static_cast<float>(std::sqrt(var)) * tpl_norm;
+        if (denom <= 1e-5f) return -1.0f;
+
+        float dot = 0.0f;
+        for (int ty = 0; ty < th; ++ty) {
+            const float* im_row = img + static_cast<size_t>(y + ty) * iw + x;
+            const float* tp_row = tpl_zm.data() + static_cast<size_t>(ty) * tw;
+            for (int tx = 0; tx < tw; ++tx) {
+                dot += im_row[tx] * tp_row[tx];
+            }
+        }
+        return std::clamp(dot / denom, -1.0f, 1.0f);
+    };
+
+    const int max_y = ih - th;
+    const int max_x = iw - tw;
+    const int stride = (iw >= 480 && tw >= 16 && th >= 16) ? 2 : 1;
+
+    struct Peak { int x; int y; float score; };
+    std::vector<Peak> peaks;
+    peaks.reserve(16);
+    float coarse_floor = std::max(0.35f, min_score - 0.35f);
+
+    for (int y = 0; y <= max_y; y += stride) {
+        for (int x = 0; x <= max_x; x += stride) {
+            float sc = eval_zncc(x, y);
+            if (sc >= coarse_floor) {
+                if (peaks.size() < 16) {
+                    peaks.push_back({x, y, sc});
+                } else {
+                    auto min_it = std::min_element(peaks.begin(), peaks.end(),
+                        [](const Peak& a, const Peak& b) { return a.score < b.score; });
+                    if (sc > min_it->score) *min_it = {x, y, sc};
+                }
+            }
+        }
+    }
+
+    float best_sc = -1.0f;
+    int best_x = 0, best_y = 0;
+    if (stride == 1) {
+        for (const auto& p : peaks) {
+            if (p.score > best_sc) { best_sc = p.score; best_x = p.x; best_y = p.y; }
+        }
+    } else {
+        for (const auto& p : peaks) {
+            int y0 = std::max(0, p.y - stride);
+            int y1 = std::min(max_y, p.y + stride);
+            int x0 = std::max(0, p.x - stride);
+            int x1 = std::min(max_x, p.x + stride);
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    float sc = eval_zncc(x, y);
+                    if (sc > best_sc) { best_sc = sc; best_x = x; best_y = y; }
+                }
+            }
+        }
+    }
+
+    *out_x = best_x;
+    *out_y = best_y;
+    *out_score = best_sc;
+    return (best_sc >= min_score) ? 1 : 0;
+}
+
 }  // extern "C"

@@ -31,13 +31,37 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_VIRTUALDESK = 0x4000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 WHEEL_DELTA = 120
 
-# 游戏窗口右上角第一个手机形按钮的相对位置（从 1920x1200 实机截图量取）。
-# 这个按钮的语义由游戏按场景切换：普通场景=手机、星海=回家、拜访星球=离开。
-CONTEXT_BUTTON_X = 0.622
+# 游戏窗口右上角第一个手机形/离开按钮的比例无关锚点（从 1920x1200 实机量取并改按右缘+高度 H 锚定）：
+# 1920 * 0.622 = 1194.24 -> 距右边缘 725.76px -> 725.76 / 1200 = 0.6048 * H。
+# 相比旧版 width * 0.622，按 right - H * right_h 锚定可自动适配 16:9 / 16:10 / 21:9 超宽屏与窗口化缩放。
+CONTEXT_BUTTON_X = 0.622  # 保留常量向后兼容
 CONTEXT_BUTTON_Y = 0.035
+CONTEXT_BUTTON_RIGHT_H = 0.6048
+CONTEXT_BUTTON_TOP_H = 0.035
+# 3D 锁光标视角下，先按住 LALT 等待游戏放出自由光标再移动点击，避免视角抖动与光标重居中吞点击。
+CONTEXT_ALT_WAIT_SECONDS = 0.055
+CONTEXT_ALT_RELEASE_GRACE = 0.030
+
+
+def resolve_context_button_pos(
+    bounds: tuple[int, int, int, int],
+    *,
+    right_h: float = CONTEXT_BUTTON_RIGHT_H,
+    top_h: float = CONTEXT_BUTTON_TOP_H,
+) -> tuple[int, int]:
+    """按游戏客户区右边缘 + 高度比例计算场景按钮物理像素坐标（适配 16:9 / 16:10 / 21:9）。"""
+    left, top, right, bottom = bounds
+    w = max(1, right - left)
+    h = max(1, bottom - top)
+    x = right - round(h * float(right_h))
+    y = top + round(h * float(top_h))
+    x = max(left + 4, min(right - 4, x))
+    y = max(top + 4, min(bottom - 4, y))
+    return (x, y)
 
 # 虚拟桌面（可含多显示器）物理像素范围。
 SM_XVIRTUALSCREEN = 76
@@ -712,6 +736,8 @@ class InputSink:
         # 当成 Alt+Enter（游戏全屏/窗口切换）而打不开输入框。
         self._enter_alt_suppress_until = 0.0
         self._context_click_target: tuple[tuple[int, int, int, int], int, int] | None = None
+        # 3D 锁光标场景按钮状态机：None 或 {"phase": "alt_wait"|"click_hold", "until": float, "bounds": ..., "x": int, "y": int}
+        self._context_alt_job: dict | None = None
         self._wheel_next_at = 0.0  # 滚轮 hold 重复节流的下一次可发送时刻
         # 滚轮发送计数：界面可实时看到事件是否真的送达系统，区分「没触发」与「游戏不响应」。
         self.wheel_up_sent = 0
@@ -911,26 +937,71 @@ class InputSink:
         item = INPUT(type=INPUT_MOUSE)
         item.mi = MOUSEINPUT(
             dx=nx, dy=ny, mouseData=0,
-            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             time=0, dwExtraInfo=PETITPAD_EXTRA_INFO,
         )
         return self._send(item)
 
-    def _click_context_button(self) -> None:
-        """点游戏右上角手机形按钮：星海=回家、拜访星球=离开、普通场景=手机。
+    def _click_context_button(
+        self,
+        *,
+        ts: float | None = None,
+        right_h: float = CONTEXT_BUTTON_RIGHT_H,
+        top_h: float = CONTEXT_BUTTON_TOP_H,
+    ) -> None:
+        """点游戏右上角手机形/离开按钮：星海=回家、拜访星球=离开、普通场景=手机。
 
-        按钮本身会按游戏场景改变语义，所以不需要截图识别文字；只要按窗口
-        比例定位并点击即可。游戏窗口不存在时静默跳过，绝不盲点桌面。
+        3D 锁光标探索态下（cursor_visible()==False）会先按住 LALT 等待游戏放出光标，
+        再移动光标并点击、最后松开 LALT，彻底避免「视角抖一下、鼠标闪一下就消失、点击被取消」。
+        2D 菜单界面光标已可见时直接移动点击，无多余 Alt 闪烁。
         """
         bounds = foreground_game_client()
         if bounds is None:
             return
-        left, top, right, bottom = bounds
-        x = left + round((right - left) * CONTEXT_BUTTON_X)
-        y = top + round((bottom - top) * CONTEXT_BUTTON_Y)
+        x, y = resolve_context_button_pos(bounds, right_h=right_h, top_h=top_h)
+        # 仅在真实 Win32 环境下检测到光标隐藏（3D 锁视角）且带时间戳时启用 Alt 解锁状态机；
+        # 2D 界面光标已显示或无 USER32 的单测直发移动+点击。
+        if USER32 is not None and ts is not None and not self.cursor_visible():
+            self._context_alt_job = {
+                "phase": "alt_wait",
+                "until": float(ts) + CONTEXT_ALT_WAIT_SECONDS,
+                "bounds": bounds,
+                "x": x,
+                "y": y,
+            }
+            return
         if self._move_absolute(x, y):
             self._context_click_target = (bounds, x, y)
             self._queue_mouse_click("left")
+
+    def _advance_context_alt_job(self, ts: float) -> bool:
+        """推进 3D 锁光标场景按钮状态机，返回本帧是否需要保持按住 LALT。"""
+        job = self._context_alt_job
+        if job is None:
+            return False
+        if foreground_game_client() != job["bounds"]:
+            self._context_alt_job = None
+            self._context_click_target = None
+            return False
+        if job["phase"] == "alt_wait":
+            if ts >= job["until"]:
+                x, y = job["x"], job["y"]
+                if self._move_absolute(x, y):
+                    self._context_click_target = (job["bounds"], x, y)
+                    self._queue_mouse_click("left")
+                    job["phase"] = "click_hold"
+                    job["until"] = ts + TAP_HOLD_SECONDS + CONTEXT_ALT_RELEASE_GRACE
+                else:
+                    self._context_alt_job = None
+                    return False
+            return True
+        if job["phase"] == "click_hold":
+            if ts >= job["until"] and not self._left and self._left_clicks_pending == 0:
+                self._context_alt_job = None
+                return False
+            return True
+        self._context_alt_job = None
+        return False
 
     def _wheel(self, direction: int) -> bool:
         """发送一格鼠标滚轮（direction>0 向上，<0 向下）。
@@ -1038,6 +1109,8 @@ class InputSink:
         touch_left_tap: bool = False,
         touch_right_tap: bool = False,
         hold_alt_override: bool = False,
+        context_button_right_h: float = CONTEXT_BUTTON_RIGHT_H,
+        context_button_top_h: float = CONTEXT_BUTTON_TOP_H,
         dt: float = 0.0,
         allow_any_window: bool = False,
         now: float | None = None,
@@ -1058,7 +1131,11 @@ class InputSink:
             if spec is None:
                 continue
             if spec.output == "CONTEXT_BUTTON":
-                self._click_context_button()
+                self._click_context_button(
+                    ts=ts,
+                    right_h=context_button_right_h,
+                    top_h=context_button_top_h,
+                )
                 continue
             if spec.output in ("WHEEL_UP", "WHEEL_DOWN"):
                 # 点按也按节流发送一格，避免同一组合键的多个别名在同帧重复滚动。
@@ -1119,9 +1196,11 @@ class InputSink:
             else:
                 wanted.update(resolve_output_vks(spec.output))
 
+        # 3D 锁光标场景按钮状态机：期间保持 LALT 按住，等点击释放后再自动松开。
+        context_alt_hold = self._advance_context_alt_job(ts)
         # 仅触控板鼠标模式（DualSense）自动按住 Alt 显现游戏内光标；
         # 手动显鼠标由 R3(show_mouse) 的 LALT 动作走下方键盘汇总，互不干扰。
-        if hold_alt_override:
+        if hold_alt_override or context_alt_hold:
             wanted.add(VK["LALT"])
         if ts < self._enter_alt_suppress_until:
             # 聊天 Enter 的整个按下→松开窗口内 Alt 必须保持抬起，否则系统会
@@ -1236,6 +1315,7 @@ class InputSink:
         self._last_delta_y = 0.0
         self._enter_alt_suppress_until = 0.0
         self._context_click_target = None
+        self._context_alt_job = None
         self._wheel_next_at = 0.0  # 暂停 / 失焦后解除节流，恢复时第一帧即可滚动
         self.active = False
 

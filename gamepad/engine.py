@@ -75,6 +75,15 @@ class EngineConfig:
     trigger_release: float = TRIGGER_RELEASE
     trigger_min_hold: float = TRIGGER_MIN_HOLD
     look_sensitivity: float = 1.0
+    # 右摇杆非线性响应曲线指数：1.0=线性，1.8=轻推细腻、满推快速转身。
+    look_curve: float = 1.8
+    # 右摇杆一阶指数平滑系数（0.0=关闭，0.35≈14ms 低延迟平滑，滤除蓝牙拍频抖动）。
+    look_smoothing: float = 0.35
+    # R3 全局鼠标模式下的光标速度倍率（与 3D 转视角独立调节，移动光标更精准）。
+    mouse_mode_sensitivity: float = 0.75
+    # 右上角场景按钮的屏幕比例无关锚点（以客户区右边缘/上边缘按高度 H 归一化，适配 16:9/16:10/21:9）。
+    context_button_right_h: float = 0.6048
+    context_button_top_h: float = 0.035
     invert_y: bool = False
     nintendo_confirm_east: bool = False
     target_any_window: bool = False
@@ -119,6 +128,16 @@ class EngineConfig:
             self.trigger_min_hold = round(_num(patch["trigger_min_hold"], self.trigger_min_hold, 0.0, 0.50), 2)
         if "look_sensitivity" in patch:
             self.look_sensitivity = round(_num(patch["look_sensitivity"], self.look_sensitivity, 0.30, 2.50), 2)
+        if "look_curve" in patch:
+            self.look_curve = round(_num(patch["look_curve"], self.look_curve, 1.00, 2.80), 2)
+        if "look_smoothing" in patch:
+            self.look_smoothing = round(_num(patch["look_smoothing"], self.look_smoothing, 0.00, 0.85), 2)
+        if "mouse_mode_sensitivity" in patch:
+            self.mouse_mode_sensitivity = round(_num(patch["mouse_mode_sensitivity"], self.mouse_mode_sensitivity, 0.20, 2.50), 2)
+        if "context_button_right_h" in patch:
+            self.context_button_right_h = round(_num(patch["context_button_right_h"], self.context_button_right_h, 0.02, 1.50), 4)
+        if "context_button_top_h" in patch:
+            self.context_button_top_h = round(_num(patch["context_button_top_h"], self.context_button_top_h, 0.01, 0.50), 4)
         if "touchpad_sensitivity" in patch:
             self.touchpad_sensitivity = round(
                 _num(patch["touchpad_sensitivity"], self.touchpad_sensitivity, 0.30, 2.50),
@@ -147,6 +166,11 @@ class EngineConfig:
             "trigger_release": self.trigger_release,
             "trigger_min_hold": self.trigger_min_hold,
             "look_sensitivity": self.look_sensitivity,
+            "look_curve": self.look_curve,
+            "look_smoothing": self.look_smoothing,
+            "mouse_mode_sensitivity": self.mouse_mode_sensitivity,
+            "context_button_right_h": self.context_button_right_h,
+            "context_button_top_h": self.context_button_top_h,
             "touchpad_sensitivity": self.touchpad_sensitivity,
             "invert_y": self.invert_y,
             "nintendo_confirm_east": self.nintendo_confirm_east,
@@ -223,6 +247,18 @@ def apply_deadzone(value: float, deadzone: float) -> float:
     return scaled if value > 0 else -scaled
 
 
+def apply_radial_deadzone(x: float, y: float, deadzone: float, curve: float = 1.0) -> tuple[float, float]:
+    """真正的 2D 圆形径向死区 + 非线性响应曲线，彻底消除斜推摇杆时的十字轴吸附卡顿。"""
+    mag = (x * x + y * y) ** 0.5
+    if mag <= deadzone or mag <= 1e-6:
+        return (0.0, 0.0)
+    clamped = min(1.0, mag)
+    norm = (clamped - deadzone) / max(1e-6, 1.0 - deadzone)
+    shaped = norm ** max(1.0, float(curve))
+    scale = shaped / mag
+    return (x * scale, y * scale)
+
+
 @dataclass(frozen=True)
 class Command:
     move_x: float = 0.0
@@ -247,6 +283,9 @@ class Engine:
         self._r2_down = False
         self._l2_age = 0.0
         self._r2_age = 0.0
+        # 右摇杆低延迟速度平滑状态（仅在 dt > 0 的连续帧生效，松手快速归零不飘）。
+        self._smooth_look_x = 0.0
+        self._smooth_look_y = 0.0
 
     def reset(self) -> None:
         self._previous = frozenset()
@@ -254,6 +293,8 @@ class Engine:
         self._r2_down = False
         self._l2_age = 0.0
         self._r2_age = 0.0
+        self._smooth_look_x = 0.0
+        self._smooth_look_y = 0.0
 
     def _update_trigger(self, value: float, is_down: bool, age: float, dt: float) -> tuple[bool, float]:
         """双阈值迟滞判定扳机按下状态，返回 (是否按下, 已保持时长)。
@@ -315,12 +356,31 @@ class Engine:
 
         move_x = apply_deadzone(reading.left_x, cfg.deadzone_left)
         move_y = apply_deadzone(reading.left_y, cfg.deadzone_left)
-        stick_x = apply_deadzone(reading.right_x, cfg.deadzone_right)
-        stick_y = apply_deadzone(reading.right_y, cfg.deadzone_right)
-        look_x = stick_x * cfg.look_sensitivity
-        look_y = stick_y * cfg.look_sensitivity
+        raw_lx, raw_ly = apply_radial_deadzone(
+            reading.right_x, reading.right_y, cfg.deadzone_right, cfg.look_curve
+        )
+        target_lx = raw_lx * cfg.look_sensitivity
+        target_ly = raw_ly * cfg.look_sensitivity
         if cfg.invert_y:
-            look_y = -look_y
+            target_ly = -target_ly
+
+        if dt > 0.0 and cfg.look_smoothing > 0.0:
+            # 摇杆回中时更快归零（防止松手后拖尾惯性），推动中用 τ=0.008..0.032s 一阶平滑滤除回报拍频。
+            if target_lx == 0.0 and target_ly == 0.0:
+                self._smooth_look_x = 0.0
+                self._smooth_look_y = 0.0
+            else:
+                tau = 0.006 + cfg.look_smoothing * 0.028
+                alpha = 1.0 - (2.718281828459045 ** (-dt / tau))
+                self._smooth_look_x += (target_lx - self._smooth_look_x) * alpha
+                self._smooth_look_y += (target_ly - self._smooth_look_y) * alpha
+            look_x = self._smooth_look_x
+            look_y = self._smooth_look_y
+        else:
+            self._smooth_look_x = target_lx
+            self._smooth_look_y = target_ly
+            look_x = target_lx
+            look_y = target_ly
 
         magnitude = (move_x * move_x + move_y * move_y) ** 0.5
         sprint = magnitude >= cfg.sprint_threshold or Button.L3 in current

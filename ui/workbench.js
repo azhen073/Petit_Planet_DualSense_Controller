@@ -116,9 +116,9 @@ const MODELS = {
 /* ============================================================
    Steam 风格极简技术线稿 SVG 渲染器（含 DualSense 实时触控板可视化）
    ============================================================ */
-const STROKE_INK = "#1B2029";
-const STROKE_SEAM = "#8F9CAE";
-const ACCENT_RING = "#237AE8";
+const STROKE_INK = "#163056";
+const STROKE_SEAM = "#89A5C7";
+const ACCENT_RING = "#1660D6";
 
 function pressedRing(cx, cy, r){
   return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${ACCENT_RING}" stroke-width="2.2"/>`;
@@ -286,7 +286,7 @@ function buildPad(kind){
           <text x="344" y="148" text-anchor="middle" font-size="9" font-weight="600" fill="#6D7D94" id="tpHintLeft">← 足迹</text>
           <text x="416" y="148" text-anchor="middle" font-size="9" font-weight="600" fill="#6D7D94" id="tpHintRight">备忘 →</text>
         </g>
-        <circle id="tpFinger" cx="380" cy="144" r="6" fill="#237AE8" stroke="#FFFFFF" stroke-width="2" opacity="0"/>
+        <circle id="tpFinger" cx="380" cy="144" r="6" fill="#1660D6" stroke="#FFFFFF" stroke-width="2" opacity="0"/>
       </g>
       <g>${dots5}${dots4}</g>`;
     centerBtns = `
@@ -390,24 +390,24 @@ function buildPad(kind){
 function avatarIcon(kind){
   const stroke = `fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
   if(kind === "playstation"){
-    return `<svg viewBox="0 0 40 40" width="42" height="42">
-      <path d="M20 7.5 24.4 15H15.6Z" ${stroke} stroke="#237AE8"/>
+    return `<svg viewBox="0 0 40 40" width="32" height="32">
+      <path d="M20 7.5 24.4 15H15.6Z" ${stroke} stroke="#1660D6"/>
       <circle cx="29" cy="20" r="3.6" ${stroke}/>
       <rect x="7.4" y="16.4" width="7.2" height="7.2" rx="1.2" ${stroke}/>
-      <path d="M16.8 26.8 23.2 33.2M23.2 26.8 16.8 33.2" ${stroke} stroke="#237AE8"/>
+      <path d="M16.8 26.8 23.2 33.2M23.2 26.8 16.8 33.2" ${stroke} stroke="#1660D6"/>
     </svg>`;
   }
   if(kind === "switch"){
-    return `<svg viewBox="0 0 40 40" width="42" height="42">
-      <rect x="7" y="8" width="11" height="24" rx="5.5" fill="none" stroke="#1D2129" stroke-width="2"/>
-      <rect x="22" y="8" width="11" height="24" rx="5.5" fill="#E7F2FE" stroke="#237AE8" stroke-width="2"/>
-      <circle cx="12.5" cy="15.5" r="2.2" fill="#1D2129"/>
-      <circle cx="27.5" cy="24" r="2.2" fill="#237AE8"/>
+    return `<svg viewBox="0 0 40 40" width="32" height="32">
+      <rect x="7" y="8" width="11" height="24" rx="5.5" fill="#FFFFFF" stroke="#163056" stroke-width="2"/>
+      <rect x="22" y="8" width="11" height="24" rx="5.5" fill="#DCEBFF" stroke="#1660D6" stroke-width="2"/>
+      <circle cx="12.5" cy="15.5" r="2.2" fill="#163056"/>
+      <circle cx="27.5" cy="24" r="2.2" fill="#1660D6"/>
     </svg>`;
   }
-  return `<svg viewBox="0 0 40 40" width="42" height="42">
-    <circle cx="20" cy="20" r="13.5" fill="none" stroke="#1D2129" stroke-width="2"/>
-    <path d="M12.5 12.5c4.2 3.6 10.8 10.2 15 15M27.5 12.5c-4.2 3.6-10.8 10.2-15 15" stroke="#237AE8" stroke-width="2.2" stroke-linecap="round"/>
+  return `<svg viewBox="0 0 40 40" width="32" height="32">
+    <circle cx="20" cy="20" r="13.5" fill="#FFFFFF" stroke="#163056" stroke-width="2"/>
+    <path d="M12.5 12.5c4.2 3.6 10.8 10.2 15 15M27.5 12.5c-4.2 3.6-10.8 10.2-15 15" stroke="#1660D6" stroke-width="2.2" stroke-linecap="round"/>
   </svg>`;
 }
 
@@ -434,6 +434,8 @@ let lastConnectedId = "";
 let config = {
   deadzone_left: 0.18, deadzone_right: 0.12, sprint_threshold: 0.88,
   trigger_threshold: 0.35, trigger_release: 0.20, trigger_min_hold: 0.08, look_sensitivity: 1.0,
+  look_curve: 1.8, look_smoothing: 0.35, mouse_mode_sensitivity: 0.75,
+  context_button_right_h: 0.6048, context_button_top_h: 0.035,
   touchpad_sensitivity: 1.0,
   invert_y: false, nintendo_confirm_east: false, target_any_window: false, auto_alt_mouse_mode: true,
   suppress_click_while_tool: true, menu_navigation: false
@@ -571,7 +573,7 @@ function renderActionLists(){
     const isHit = activeActions.has(spec.id);
     const sharers = sharersOf(spec.id, chord, table);
     const shareTxt = sharers.length
-      ? `<span style="color:var(--accent,#c0392b);font-size:10px">与 ${sharers.join("、")} 共用</span>` : "";
+      ? `<span style="color:var(--sky-strong);font-size:11px;font-weight:600">与 ${sharers.join("、")} 共用</span>` : "";
     return `<button type="button" class="action-row${isEditing ? " editing" : ""}${isHit ? " live-hit" : ""}" data-action-id="${spec.id}" data-scope="${table === buildTable ? "build" : "normal"}">
       <span class="action-meta">
         <strong>${spec.name}</strong>
@@ -649,8 +651,8 @@ function renderLayoutTable(){
     const chord = (a.group === "build" ? buildTable : bindings)[a.id] || "";
     const note = a.group === "build" ? "[建造模式] " + (LAYOUT_NOTES[a.id] || "") : LAYOUT_NOTES[a.id];
     return `<tr>
-      <td>${a.name}${note ? `<span style="display:block;font-size:10px;color:var(--ink-3);font-weight:400;margin-top:2px">${note}</span>` : ""}</td>
-      <td><code style="font-size:11px">${a.key_label}</code></td>
+      <td>${a.name}${note ? `<span style="display:block;font-size:11px;color:var(--ink-3);font-weight:400;margin-top:2px">${note}</span>` : ""}</td>
+      <td><code style="font-size:11.5px">${a.key_label}</code></td>
       <td>${renderChordHtml(chord)}</td>
       <td class="lt-mode">${modeTxt(a.mode)}</td>
     </tr>`;
@@ -972,18 +974,33 @@ function syncConfigUI(cfg){
   config = {...config, ...cfg};
   const dzL = document.getElementById("cfgDzL");
   const sens = document.getElementById("cfgSens");
+  const lookCurve = document.getElementById("cfgLookCurve");
+  const lookSmooth = document.getElementById("cfgLookSmooth");
+  const mouseSens = document.getElementById("cfgMouseSens");
+  const ctxRight = document.getElementById("cfgCtxRight");
+  const ctxTop = document.getElementById("cfgCtxTop");
   const tpSens = document.getElementById("cfgTpSens");
   const trig = document.getElementById("cfgTrig");
   const trigRel = document.getElementById("cfgTrigRel");
   const trigHold = document.getElementById("cfgTrigHold");
   if(document.activeElement !== dzL) dzL.value = config.deadzone_left;
   if(document.activeElement !== sens) sens.value = config.look_sensitivity;
+  if(lookCurve && document.activeElement !== lookCurve) lookCurve.value = config.look_curve ?? 1.8;
+  if(lookSmooth && document.activeElement !== lookSmooth) lookSmooth.value = config.look_smoothing ?? 0.35;
+  if(mouseSens && document.activeElement !== mouseSens) mouseSens.value = config.mouse_mode_sensitivity ?? 0.75;
+  if(ctxRight && document.activeElement !== ctxRight) ctxRight.value = config.context_button_right_h ?? 0.6048;
+  if(ctxTop && document.activeElement !== ctxTop) ctxTop.value = config.context_button_top_h ?? 0.035;
   if(document.activeElement !== tpSens) tpSens.value = config.touchpad_sensitivity;
   if(document.activeElement !== trig) trig.value = config.trigger_threshold;
   if(trigRel && document.activeElement !== trigRel) trigRel.value = config.trigger_release;
   if(trigHold && document.activeElement !== trigHold) trigHold.value = config.trigger_min_hold;
   document.getElementById("cfgDzLVal").textContent = Math.round(config.deadzone_left * 100) + "%";
   document.getElementById("cfgSensVal").textContent = Number(config.look_sensitivity).toFixed(2) + "×";
+  if(document.getElementById("cfgLookCurveVal")) document.getElementById("cfgLookCurveVal").textContent = Number(config.look_curve ?? 1.8).toFixed(2);
+  if(document.getElementById("cfgLookSmoothVal")) document.getElementById("cfgLookSmoothVal").textContent = Math.round((config.look_smoothing ?? 0.35) * 100) + "%";
+  if(document.getElementById("cfgMouseSensVal")) document.getElementById("cfgMouseSensVal").textContent = Number(config.mouse_mode_sensitivity ?? 0.75).toFixed(2) + "×";
+  if(document.getElementById("cfgCtxRightVal")) document.getElementById("cfgCtxRightVal").textContent = Number(config.context_button_right_h ?? 0.6048).toFixed(3);
+  if(document.getElementById("cfgCtxTopVal")) document.getElementById("cfgCtxTopVal").textContent = Number(config.context_button_top_h ?? 0.035).toFixed(3);
   document.getElementById("cfgTpSensVal").textContent = Number(config.touchpad_sensitivity).toFixed(2) + "×";
   document.getElementById("cfgTrigVal").textContent = Math.round(config.trigger_threshold * 100) + "%";
   if(document.getElementById("cfgTrigRelVal")) document.getElementById("cfgTrigRelVal").textContent = Math.round(config.trigger_release * 100) + "%";
@@ -1339,13 +1356,17 @@ function applyState(state){
 /* ============================================================
    界面导航、布局切换与 API 交互
    ============================================================ */
+const TAB_ORDER = ["bindings", "telemetry", "devices", "layout"];
 function switchTab(tab){
+  const idx = Math.max(0, TAB_ORDER.indexOf(tab));
   document.getElementById("shell").classList.remove("inspector-closed");
   document.querySelectorAll(".insp-tab").forEach(btn => {
     const on = btn.dataset.tab === tab;
     btn.classList.toggle("active", on);
     btn.setAttribute("aria-selected", String(on));
   });
+  const slider = document.getElementById("inspTabsSlider");
+  if(slider) slider.style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll(".tab-pane").forEach(p => {
     p.classList.toggle("active", p.id === "pane-" + tab);
   });
@@ -1356,20 +1377,29 @@ function switchTab(tab){
 
 function renderSeg(){
   const seg = document.getElementById("seg");
-  seg.innerHTML = MODEL_ORDER.map(kind => {
-    const m = MODELS[kind];
-    const active = kind === currentKind;
-    return `<button type="button" role="tab" aria-selected="${active}" data-kind="${kind}" class="${active ? "active" : ""}">
-      <span class="lg">${segIcon(kind)}</span><span>${m.seg}</span></button>`;
-  }).join("");
+  if(!seg.querySelector(".seg-indicator")){
+    seg.innerHTML = `<span class="seg-indicator" id="segIndicator" aria-hidden="true"></span>` + MODEL_ORDER.map(kind => {
+      const m = MODELS[kind];
+      return `<button type="button" role="tab" aria-selected="false" data-kind="${kind}">
+        <span class="lg">${segIcon(kind)}</span><span>${m.seg}</span></button>`;
+    }).join("");
+    seg.querySelectorAll("button").forEach(btn => {
+      btn.onclick = () => {
+        follow = false;
+        if(btn.dataset.kind !== currentKind) drawPad(btn.dataset.kind, true);
+        else syncStaticLabels(MODELS[currentKind], null);
+        renderSeg();
+        setTag("preview");
+      };
+    });
+  }
+  const activeIdx = Math.max(0, MODEL_ORDER.indexOf(currentKind));
+  const indicator = document.getElementById("segIndicator");
+  if(indicator) indicator.style.transform = `translateX(${activeIdx * 100}%)`;
   seg.querySelectorAll("button").forEach(btn => {
-    btn.onclick = () => {
-      follow = false;
-      if(btn.dataset.kind !== currentKind) drawPad(btn.dataset.kind, true);
-      else syncStaticLabels(MODELS[currentKind], null);
-      renderSeg();
-      setTag("preview");
-    };
+    const active = btn.dataset.kind === currentKind;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
   });
 }
 
@@ -1551,6 +1581,38 @@ function bindConfigInputs(){
   const push = patch => { syncConfigUI(patch); workbenchApi.post("/api/config", patch); };
   document.getElementById("cfgDzL").oninput = e => push({deadzone_left: parseFloat(e.target.value)});
   document.getElementById("cfgSens").oninput = e => push({look_sensitivity: parseFloat(e.target.value)});
+  const lookCurve = document.getElementById("cfgLookCurve");
+  const lookSmooth = document.getElementById("cfgLookSmooth");
+  const mouseSens = document.getElementById("cfgMouseSens");
+  const ctxRight = document.getElementById("cfgCtxRight");
+  const ctxTop = document.getElementById("cfgCtxTop");
+  if(lookCurve) lookCurve.oninput = e => push({look_curve: parseFloat(e.target.value)});
+  if(lookSmooth) lookSmooth.oninput = e => push({look_smoothing: parseFloat(e.target.value)});
+  if(mouseSens) mouseSens.oninput = e => push({mouse_mode_sensitivity: parseFloat(e.target.value)});
+  if(ctxRight) ctxRight.oninput = e => push({context_button_right_h: parseFloat(e.target.value)});
+  if(ctxTop) ctxTop.oninput = e => push({context_button_top_h: parseFloat(e.target.value)});
+  const calBtn = document.getElementById("calibrateContextBtn");
+  if(calBtn){
+    calBtn.onclick = async () => {
+      const st = document.getElementById("calibrateCtxStatus");
+      calBtn.disabled = true;
+      try{
+        for(let sec = 3; sec >= 1; sec--){
+          if(st) st.textContent = `请切回《星布谷地》并将鼠标停在右上角按钮上… (${sec}s)`;
+          await new Promise(r => setTimeout(r, 1000));
+        }
+        const res = await workbenchApi.post("/api/context-button/calibrate", {});
+        if(res && res.ok){
+          if(res.config) syncConfigUI(res.config);
+          if(st) st.textContent = `校准完成 ✓ 右距=${res.right_h}H 顶距=${res.top_h}H`;
+        } else {
+          if(st) st.textContent = (res && res.error) ? res.error : "校准失败，请确认游戏在前台";
+        }
+      } finally {
+        calBtn.disabled = false;
+      }
+    };
+  }
   document.getElementById("cfgTpSens").oninput = e => push({touchpad_sensitivity: parseFloat(e.target.value)});
   document.getElementById("cfgTrig").oninput = e => push({trigger_threshold: parseFloat(e.target.value)});
   const trigRel = document.getElementById("cfgTrigRel");
@@ -1595,7 +1657,7 @@ drawPad(demoKind ? normalizeKind(demoKind) : "playstation", false);
 renderSeg();
 syncConfigUI(config);
 renderDeviceList([], "");
-if(demoTab && ["bindings","telemetry","devices"].includes(demoTab)) switchTab(demoTab);
+if(demoTab && TAB_ORDER.includes(demoTab)) switchTab(demoTab);
 
 if(demoKind){ follow = false; setTag("preview"); }
 else { setTag("idle"); }

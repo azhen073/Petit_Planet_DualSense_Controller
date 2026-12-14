@@ -17,8 +17,15 @@ def main() -> None:
 
     archive = CArchiveReader(str(args.exe))
     required_assets = {"ui/index.html", "ui/workbench.css", "ui/workbench-api.js", "ui/workbench.js"}
-    required_assets.update({"ui/feedback.css", "ui/feedback.js", "PetitAudio.dll",
-                            "assets/haptics/movement/Footstep.json", "assets/haptics/interface/UIConfirm.json"})
+    required_assets.update({
+        "ui/feedback.css", "ui/feedback.js", "PetitAudio.dll",
+        "ui/hud.css", "ui/hud.js", "PetitHud.dll",
+        "assets/haptics/movement/Footstep.json", "assets/haptics/interface/UIConfirm.json",
+        "assets/glyphs/playstation/dualsense/FACE_SOUTH.svg",
+        "assets/glyphs/xbox/FACE_SOUTH.svg",
+        "assets/glyphs/switch/pro_controller/FACE_SOUTH.svg",
+        "assets/ui_templates/manifest.json",
+    })
     missing = required_assets - {name.replace("\\", "/") for name in archive.toc}
     if missing:
         parser.error(f"missing workbench assets: {', '.join(sorted(missing))}")
