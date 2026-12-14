@@ -342,9 +342,9 @@ class ReviewAuditFixesTests(unittest.TestCase):
             frame = daemon.hud._sync_once(now=2.0, poll_window=False)
             by_id = {it["id"]: it for it in frame.items}
             self.assertTrue(by_id["interact"]["pressed"])
+            self.assertFalse(by_id["close_ui"]["pressed"])
             self.assertFalse(by_id["context_exit"]["pressed"])
-            self.assertFalse(by_id["phone"]["pressed"])
-            self.assertEqual(by_id["phone"]["hold_progress"], 0.0)
+            self.assertEqual(by_id["context_exit"]["hold_progress"], 0.0)
 
             # Now press physical Switch South (B = Cancel) -> ONLY cancel highlights, NOT interact!
             daemon.manager.read = lambda _d: Reading(
@@ -354,7 +354,7 @@ class ReviewAuditFixesTests(unittest.TestCase):
             frame2 = daemon.hud._sync_once(now=2.1, poll_window=False)
             by_id2 = {it["id"]: it for it in frame2.items}
             self.assertFalse(by_id2["interact"]["pressed"])
-            self.assertTrue(by_id2["context_exit"]["pressed"])
+            self.assertTrue(by_id2["close_ui"]["pressed"])
 
     # ---- Issue 8: Read-only stats() polling never steals Esc exit or drag events ----
     def test_issue8_workbench_state_poll_does_not_consume_overlay_edit_events(self) -> None:

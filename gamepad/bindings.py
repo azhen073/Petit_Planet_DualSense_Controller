@@ -32,9 +32,11 @@ class BindingSaveError(OSError):
 DEFAULT_STORE_PATH = persistent_path("bindings.json")
 
 # 键位存档格式版本：
-# v2 起 B 键拆成「短按场景按钮 + 长按手机」，close_ui 默认解绑；
-# v3 补清旧版 v2 存档中残留的「close_ui=east 与 context_exit=east + phone=east 三重重叠」。
-BINDINGS_SCHEMA_VERSION = 3
+# v2 起 B 键拆成短按/长按两用；
+# v3 补清旧版 v2 存档中残留的三重重叠；
+# v4 反转 B 键为更符合手柄直觉且防误挥工具的语义：短按 B = Esc（关闭界面/返回/手机），
+# 长按 B = 右上角场景按钮（星海回家/拜访离开），phone 留空作为独立可绑定 Esc。
+BINDINGS_SCHEMA_VERSION = 4
 
 # 长按判定阈值（秒）：同一物理键上「短按 tap」与「长按 long」的分界。
 # 游戏本体也有「长按触发阈值(秒)」配置（global-metadata.dat 明文），但本地读不到具体值，
@@ -81,12 +83,12 @@ ACTION_CATALOG: tuple[ActionSpec, ...] = (
     ActionSpec("confirm_click", "确认点击", "core", "mouse_left", "鼠标左键", "tap", "south"),
     # 跳跃/翻越归到 A 键：与交互(F)、确认点击(鼠标左键) 同键。
     ActionSpec("vault", "翻越 / 跳跃", "core", "SPACE", "Space", "hold", "south"),
-    # B(○) 长短按两用：短按点游戏窗口右上角第一个手机形按钮（该按钮在普通
-    # 场景=手机、星海=回家、拜访星球=离开，由游戏自己按场景切换语义），长按
-    # 直接发 Esc（手机 / 取消）。close_ui 保留为可绑定的独立动作，但不再默认
-    # 占用 B，避免短按同时发出「点按钮 + Esc」两个互相打架的动作。
-    ActionSpec("close_ui", "关闭当前界面 / 取消", "core", "ESC", "Esc", "tap", ""),
-    ActionSpec("context_exit", "场景按钮（短按 B）", "core", "CONTEXT_BUTTON", "右上角按钮", "tap", "east"),
+    # B(○) 长短按两用（v4）：
+    # - 短按松开 = Esc（关闭当前界面 / 取消 / 呼出手机 / 退出建造），绝不发鼠标左键、绝不误挥工具；
+    # - 长按（≥0.35s）= 单次点击右上角场景按钮（星海=回家、拜访星球=离开）。
+    # phone 保留为独立可绑定 Esc 动作，默认不与 B 重叠。
+    ActionSpec("close_ui", "关闭当前界面 / 返回 / 手机", "core", "ESC", "Esc", "tap", "east"),
+    ActionSpec("context_exit", "场景按钮（长按 B）", "core", "CONTEXT_BUTTON", "右上角按钮", "long", "east"),
     # 慢走按住 RB(R1)：RB 一键三态 —— 短按松开=星海唤舟(F3)、按住超过
     # LONG_PRESS_SECONDS=慢走(LCTRL)、RB+十字键=滚轮。复用与「十字键↑ 短按地图 /
     # 长按表情」相同的短按/长按两用机制：慢走为 long、F3 为 tap，组合键触发时
@@ -105,7 +107,7 @@ ACTION_CATALOG: tuple[ActionSpec, ...] = (
     # LB+X 被挖土占用，追加 RB+X 作为不冲突的等价键，方便按住 LB 连续种植时
     # 仍能切出底部背包（滚轮只管推拉远近，不会滚动这个快捷栏）。
     ActionSpec("bag", "背包", "menu", "E", "E", "tap", "west|r1+west"),
-    ActionSpec("phone", "手机（长按 B）", "menu", "ESC", "Esc", "long", "east"),
+    ActionSpec("phone", "手机（独立 Esc）", "menu", "ESC", "Esc", "long", ""),
     # 十字键↑ 一键两用：短按=地图(M)、长按=表情动作(Q)。两者共用同一物理键，
     # 由 ChordResolver 按 LONG_PRESS_SECONDS 区分；短按 map 改在松开帧触发，
     # 长按 emote 达到阈值后作为 hold 持续发 Q，且不再补发地图。
@@ -221,9 +223,10 @@ DEFAULT_BUILD_OVERRIDES: dict[str, str] = {
 }
 
 # 三组工具的动作 id，索引与 build_tool_group（0/1/2）对应：
-# 0=道路/印花、1=河流、2=山体。effective_bindings 据此只激活当前组。
+# 0=道路/印花、1=河流、2=山体。三组共用 ↑/↓/→，effective_bindings 据此只激活当前组；
+# build_tool_4（LB+↑ → 4 移动物品）不与 ↑/↓/→ 冲突，在所有工具组下保持常驻可用。
 BUILD_TOOL_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("build_tool_1", "build_tool_2", "build_tool_3", "build_tool_4"),
+    ("build_tool_1", "build_tool_2", "build_tool_3"),
     ("build_river_1", "build_river_2", "build_river_3"),
     ("build_hill_1", "build_hill_2", "build_hill_3"),
 )
@@ -262,12 +265,13 @@ def normalize_chord(chord: str) -> str:
 
 
 def migrate_legacy_bindings(raw: dict) -> dict:
-    """把 1.3.1 及更早的键位存档迁到 v2 语义。
+    """把 v1/v2/v3 键位存档平滑迁到 v4 语义（短按 B=Esc，长按 B=场景按钮，保留所有自定义改键）。
 
-    1.3.1 的默认方案里 close_ui 与 phone 都占 B(east)。v1.3.2 起短按 B 改为
-    场景按钮 context_exit，若直接沿用旧存档，短按会同时发 Esc 与场景点击。
-    只识别「close_ui=B 且 phone=B 且没有 context_exit」这组旧默认签名并迁移；
-    用户自定义到其它键、或显式清空项一律保留。
+    仅识别旧版默认 B 键签名：
+    - v1 默认：close_ui=east, phone=east, context_exit 为空或 east
+    - v2/v3 默认：close_ui=""(或缺失), context_exit=east, phone=east
+    迁移为 v4 默认：close_ui=east (tap), context_exit=east (long), phone=""。
+    用户自定义到其它键（如 close_ui=start、phone=back）或显式清空项一律保留。
     """
     if not isinstance(raw, dict):
         return raw
@@ -281,17 +285,25 @@ def migrate_legacy_bindings(raw: dict) -> dict:
     if not isinstance(bindings, dict):
         return {**raw, "schema": BINDINGS_SCHEMA_VERSION}
     east = normalize_chord("east")
-    # v1->v2 迁移及 v2->v3 冲突清理：
-    # 只要 close_ui、phone 同占 east，且 context_exit 缺失或同占 east，
-    # 说明短按 B 会同时发 Esc 吞掉场景按钮，自动解绑 close_ui 并保留自定义键位。
-    if (
-        bindings.get("close_ui") == east
-        and bindings.get("phone") == east
-        and bindings.get("context_exit") in (None, "", east)
-    ):
+    cur_close = bindings.get("close_ui")
+    cur_phone = bindings.get("phone")
+    cur_ctx = bindings.get("context_exit")
+
+    is_v1_default = (
+        cur_close == east
+        and cur_phone == east
+        and cur_ctx in (None, "", east)
+    )
+    is_v2_v3_default = (
+        cur_close in (None, "")
+        and cur_ctx == east
+        and cur_phone == east
+    )
+    if is_v1_default or is_v2_v3_default:
         bindings = dict(bindings)
-        bindings["close_ui"] = ""
+        bindings["close_ui"] = east
         bindings["context_exit"] = east
+        bindings["phone"] = ""
     return {**raw, "bindings": bindings, "schema": BINDINGS_SCHEMA_VERSION}
 
 
@@ -568,6 +580,9 @@ class ChordResolver:
         self._active_chord_keys: set[tuple[str, Button, Button]] = set()
         self._pressed_at: dict[Button, float] = {}
         self._long_active: set[Button] = set()
+        # 已在按下帧触发过单键 tap 的物理键：若按住期间因模式切换（如退出建造）
+        # 该键变为 long_keys 成员，松开帧不得重复补发第二次 tap。
+        self._press_tapped_keys: set[Button] = set()
         # 组合键作为完整逻辑输入的长按计时（M2）：key 为 (action_id, mod, key)，
         # 记录组合「全部成员都按下」的时刻，避免刚按下就误触发长按/点按。
         self._chord_started_at: dict[tuple[str, Button, Button], float] = {}
@@ -581,6 +596,7 @@ class ChordResolver:
         self._active_chord_keys.clear()
         self._pressed_at.clear()
         self._long_active.clear()
+        self._press_tapped_keys.clear()
         self._chord_started_at.clear()
         self._chord_long_done.clear()
 
@@ -598,8 +614,10 @@ class ChordResolver:
         # 组合键消费标记与长按标记都必须保留到本帧判定结束后再清理。
         consumed_snapshot = set(self._consumed_keys)
         long_active_snapshot = set(self._long_active)
+        press_tapped_snapshot = set(self._press_tapped_keys)
 
         self._consumed_keys -= just_released
+        self._press_tapped_keys -= just_released
         for btn in just_pressed:
             self._pressed_at[btn] = ts
         for btn in just_released:
@@ -699,11 +717,12 @@ class ChordResolver:
                 continue
 
             if spec.mode == "tap" and key in long_keys:
-                # 短按松开且本次按住期间未触发过长按 / 未被组合键消费，才补发 tap。
+                # 短按松开且本次按住期间未触发过长按 / 未被组合键消费 / 未在按下帧已触发，才补发 tap。
                 if (
                     key in just_released
                     and key not in long_active_snapshot
                     and key not in consumed_snapshot
+                    and key not in press_tapped_snapshot
                     and key not in self._consumed_keys
                     and key not in self._modifier_used
                 ):
@@ -730,6 +749,7 @@ class ChordResolver:
             else:
                 if key in just_pressed:
                     tapped_actions.add(action_id)
+                    self._press_tapped_keys.add(key)
 
         # 修饰键 / 长按标记在抬起后重置（须放在单键判定之后）
         self._modifier_used -= just_released

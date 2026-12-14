@@ -16,16 +16,16 @@ from .model import Button
 
 # Scene -> ordered candidate Petit Planet action IDs (all dynamically bound via BindingResolver!)
 SCENE_ACTIONS: dict[str, tuple[str, ...]] = {
-    GameScene.UNKNOWN.value: ("interact", "vault", "use_tool", "tool_wheel", "bag", "context_exit"),
-    GameScene.EXPLORATION.value: ("interact", "vault", "use_tool", "sprint", "tool_wheel", "bag", "map", "context_exit", "phone"),
-    GameScene.TOOL_SELECTION.value: ("tool_wheel", "show_mouse", "confirm_click", "stow_tool", "context_exit"),
+    GameScene.UNKNOWN.value: ("interact", "vault", "use_tool", "tool_wheel", "bag", "close_ui"),
+    GameScene.EXPLORATION.value: ("interact", "vault", "use_tool", "sprint", "tool_wheel", "bag", "map", "close_ui", "context_exit"),
+    GameScene.TOOL_SELECTION.value: ("tool_wheel", "show_mouse", "confirm_click", "stow_tool", "close_ui"),
     GameScene.FARMING.value: ("precision_plant", "dig_soil", "sow_seed", "water_crop", "bag", "use_tool"),
-    GameScene.FISHING.value: ("use_tool", "interact", "stow_tool", "context_exit", "phone"),
-    GameScene.INVENTORY.value: ("confirm_click", "bag", "wheel_up", "wheel_down", "phone", "close_ui"),
-    GameScene.DIALOGUE.value: ("confirm_click", "phone", "close_ui"),
-    GameScene.MAP.value: ("map", "wheel_up", "wheel_down", "show_mouse", "context_exit"),
-    GameScene.SETTINGS.value: ("confirm_click", "phone", "close_ui", "show_mouse"),
-    GameScene.MAIN_MENU.value: ("confirm_click", "phone", "close_ui"),
+    GameScene.FISHING.value: ("use_tool", "interact", "stow_tool", "close_ui", "context_exit"),
+    GameScene.INVENTORY.value: ("confirm_click", "bag", "wheel_up", "wheel_down", "close_ui", "phone"),
+    GameScene.DIALOGUE.value: ("confirm_click", "close_ui", "phone"),
+    GameScene.MAP.value: ("map", "wheel_up", "wheel_down", "show_mouse", "close_ui"),
+    GameScene.SETTINGS.value: ("confirm_click", "close_ui", "phone", "show_mouse"),
+    GameScene.MAIN_MENU.value: ("confirm_click", "close_ui", "phone"),
     GameScene.LOADING.value: (),
 }
 
@@ -44,9 +44,9 @@ HUD_ACTION_SHORT_LABELS: dict[str, str] = {
     "use_tool": "使用工具",
     "sprint": "冲刺",
     "confirm_click": "确认",
-    "close_ui": "返回 / 关闭",
-    "context_exit": "场景 / 返回",
-    "phone": "长按手机",
+    "close_ui": "返回 / 手机",
+    "context_exit": "长按场景按钮",
+    "phone": "手机",
     "slow_walk": "长按慢走",
     "meal": "便携餐食",
     "show_mouse": "鼠标模式",

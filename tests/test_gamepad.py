@@ -246,10 +246,10 @@ class BindingsAndChordTests(unittest.TestCase):
     def test_all_petit_planet_actions_have_defaults(self):
         # 常规动作 31 项（含新增场景按钮）+ 建造模式专属动作 17 项，共 48。
         self.assertEqual(len(ACTION_CATALOG), 48)
-        # 常规动作默认都有绑定；close_ui 改为独立可绑定动作，默认不占用 B；
+        # 常规动作默认都有绑定；phone 改为独立可绑定动作，默认由短按 B(close_ui) 承担 Esc；
         # 建造动作的默认键位在 build_overrides 覆盖层，除 build_toggle 外默认留空。
         for spec in ACTION_CATALOG:
-            if spec.id == "close_ui":
+            if spec.id == "phone":
                 continue
             if spec.group == "build" and spec.id != "build_toggle":
                 continue
@@ -1396,10 +1396,10 @@ class MenuNavigationTests(unittest.TestCase):
         self.assertEqual(ACTIONS_BY_ID["meal"].mode, "hold")
         self.assertEqual(DEFAULT_BINDINGS["precision_plant"], "dpad_left")
         self.assertEqual(DEFAULT_BINDINGS["camera"], "dpad_right")
-        # 短按 B=场景按钮、长按 B=手机；关闭界面不再默认占 B；Menu 让给 F2
-        self.assertEqual(DEFAULT_BINDINGS["phone"], "east")
+        # v4：短按 B=Esc(关闭当前界面/返回/手机)、长按 B=场景按钮；phone 留作独立可绑定 Esc；Menu 让给 F2
+        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "east")
         self.assertEqual(DEFAULT_BINDINGS["context_exit"], "east")
-        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "")
+        self.assertEqual(DEFAULT_BINDINGS["phone"], "")
         self.assertEqual(DEFAULT_BINDINGS["activity_center"], "start")
         # LB 冲刺
         self.assertEqual(DEFAULT_BINDINGS["sprint"], "l1")
@@ -3057,19 +3057,19 @@ class SupplementSevenActionsTests(unittest.TestCase):
 
     def test_short_b_clicks_scene_button_long_b_opens_phone(self):
         from gamepad.bindings import LONG_PRESS_SECONDS
-        # 默认：close_ui 不再占用 B；短按 B = 场景按钮，长按 B = 手机(Esc)。
-        self.assertEqual(DEFAULT_BINDINGS["phone"], "east")
+        # v4 默认：短按 B = Esc(close_ui)，长按 B = 场景按钮(context_exit)，phone 留作独立可绑定动作。
+        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "east")
         self.assertEqual(DEFAULT_BINDINGS["context_exit"], "east")
-        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "")
-        self.assertEqual(ACTIONS_BY_ID["phone"].mode, "long")
-        self.assertEqual(ACTIONS_BY_ID["context_exit"].mode, "tap")
+        self.assertEqual(DEFAULT_BINDINGS["phone"], "")
+        self.assertEqual(ACTIONS_BY_ID["close_ui"].mode, "tap")
+        self.assertEqual(ACTIONS_BY_ID["context_exit"].mode, "long")
 
         short = ChordResolver()
         short.step(frozenset({Button.EAST}), DEFAULT_BINDINGS, now=0.0)
         f_short = short.step(frozenset(), DEFAULT_BINDINGS, now=0.1)
-        self.assertIn("context_exit", f_short.tapped_actions)
-        self.assertNotIn("phone", f_short.held_actions)
-        self.assertNotIn("phone", f_short.tapped_actions)
+        self.assertIn("close_ui", f_short.tapped_actions)
+        self.assertNotIn("context_exit", f_short.held_actions)
+        self.assertNotIn("context_exit", f_short.tapped_actions)
 
         long_press = ChordResolver()
         long_press.step(frozenset({Button.EAST}), DEFAULT_BINDINGS, now=0.0)
@@ -3077,8 +3077,8 @@ class SupplementSevenActionsTests(unittest.TestCase):
             frozenset({Button.EAST}), DEFAULT_BINDINGS,
             now=LONG_PRESS_SECONDS + 0.02,
         )
-        self.assertIn("phone", f_long.held_actions)
-        self.assertNotIn("context_exit", f_long.tapped_actions)
+        self.assertIn("context_exit", f_long.held_actions)
+        self.assertNotIn("close_ui", f_long.tapped_actions)
 
     def test_context_button_click_targets_game_window(self):
         from gamepad import sink as sm
@@ -4244,9 +4244,9 @@ class BindingMigrationTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
             store = BindingStore(path=Path(tmp) / "bindings.json")
-            self.assertEqual(store.bindings["close_ui"], "")
+            self.assertEqual(store.bindings["close_ui"], "east")
             self.assertEqual(store.bindings["context_exit"], "east")
-            self.assertEqual(store.bindings["phone"], "east")
+            self.assertEqual(store.bindings["phone"], "")
 
     def test_legacy_upgrade_clears_close_ui_and_keeps_custom(self):
         import json
@@ -4264,21 +4264,22 @@ class BindingMigrationTests(unittest.TestCase):
             }
             path.write_text(json.dumps(legacy), encoding="utf-8")
             store = BindingStore(path=path)
-            self.assertEqual(store.bindings["close_ui"], "")
+            self.assertEqual(store.bindings["close_ui"], "east")
             self.assertEqual(store.bindings["context_exit"], "east")
-            self.assertEqual(store.bindings["phone"], "east")
+            self.assertEqual(store.bindings["phone"], "")
             self.assertEqual(store.bindings["bag"], "back")
             self.assertEqual(store.bindings["map"], "")
             resolver = ChordResolver()
             resolver.step(frozenset({Button.EAST}), store.bindings, now=0.0)
             frame = resolver.step(frozenset(), store.bindings, now=0.1)
-            self.assertIn("context_exit", frame.tapped_actions)
-            self.assertNotIn("close_ui", frame.tapped_actions)
+            self.assertIn("close_ui", frame.tapped_actions)
+            self.assertNotIn("context_exit", frame.tapped_actions)
             # 迁移后重新写盘再启动，结果稳定。
             store.save()
             again = BindingStore(path=path)
-            self.assertEqual(again.bindings["close_ui"], "")
+            self.assertEqual(again.bindings["close_ui"], "east")
             self.assertEqual(again.bindings["context_exit"], "east")
+            self.assertEqual(again.bindings["phone"], "")
             self.assertEqual(again.bindings["bag"], "back")
 
     def test_existing_v2_config_is_untouched(self):
@@ -4382,18 +4383,18 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
             )
             daemon.step(0.01)
             out = daemon.sink.apply_actions.call_args.kwargs
-            self.assertNotIn("context_exit", out["tapped_actions"])
+            self.assertNotIn("close_ui", out["tapped_actions"])
             daemon.manager.read.return_value = Reading(connected=True)
             daemon.step(0.01)
             daemon.manager.read.return_value = Reading(
                 connected=True, pressed=frozenset({Button.EAST})
             )
             daemon.step(0.01)
-            # 短按 B 在松开帧触发。
+            # 短按 B 在松开帧触发 close_ui(Esc)。
             daemon.manager.read.return_value = Reading(connected=True)
             daemon.step(0.01)
             out = daemon.sink.apply_actions.call_args.kwargs
-            self.assertIn("context_exit", out["tapped_actions"])
+            self.assertIn("close_ui", out["tapped_actions"])
 
     def test_release_retry_uses_pending_state_not_active_flag(self):
         from gamepad import sink as sm

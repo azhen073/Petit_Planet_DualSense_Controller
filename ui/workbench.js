@@ -11,15 +11,15 @@ const DEFAULT_ACTIONS = [
   {id:"interact", name:"交互 / 拾取", group:"core", key_label:"F", mode:"hold", default_chord:"south"},
   {id:"confirm_click", name:"确认点击", group:"core", key_label:"鼠标左键", mode:"tap", default_chord:"south"},
   {id:"vault", name:"翻越 / 跳跃", group:"core", key_label:"Space", mode:"hold", default_chord:"south"},
-  {id:"close_ui", name:"关闭当前界面 / 取消", group:"core", key_label:"Esc", mode:"tap", default_chord:""},
-  {id:"context_exit", name:"场景按钮（短按 B）", group:"core", key_label:"右上角按钮", mode:"tap", default_chord:"east"},
+  {id:"close_ui", name:"关闭当前界面 / 返回 / 手机", group:"core", key_label:"Esc", mode:"tap", default_chord:"east"},
+  {id:"context_exit", name:"场景按钮（长按 B）", group:"core", key_label:"右上角按钮", mode:"long", default_chord:"east"},
   {id:"slow_walk", name:"慢走（按住 RB）", group:"core", key_label:"LeftCtrl", mode:"long", default_chord:"r1"},
   {id:"meal", name:"便携餐食", group:"core", key_label:"Z", mode:"hold", default_chord:"dpad_down"},
   {id:"show_mouse", name:"鼠标模式", group:"core", key_label:"鼠标", mode:"tap", default_chord:"r3"},
   {id:"stow_tool", name:"快速收起工具", group:"core", key_label:"R", mode:"tap", default_chord:"back"},
   {id:"tool_wheel", name:"工具环", group:"menu", key_label:"Tab", mode:"hold", default_chord:"l2"},
   {id:"bag", name:"背包", group:"menu", key_label:"E", mode:"tap", default_chord:"west|r1+west"},
-  {id:"phone", name:"手机（长按 B）", group:"menu", key_label:"Esc", mode:"long", default_chord:"east"},
+  {id:"phone", name:"手机（独立 Esc）", group:"menu", key_label:"Esc", mode:"long", default_chord:""},
   {id:"map", name:"地图", group:"menu", key_label:"M", mode:"tap", default_chord:"dpad_up"},
   {id:"camera", name:"相机", group:"menu", key_label:"C", mode:"tap", default_chord:"dpad_right"},
   {id:"emote", name:"表情动作", group:"menu", key_label:"Q", mode:"long", default_chord:"dpad_up"},
@@ -618,13 +618,13 @@ function renderActionLists(){
 /* 页签 4：完整键位对照表，直接读实时绑定，改键后自动刷新。 */
 const LAYOUT_NOTES = {
   slow_walk: "一键三态：短按 F3 / 按住慢走 / RB+十字键滚轮",
-  interact: "与跳跃、确认点击叠加在 A / ×",
-  confirm_click: "与交互、跳跃同时发出",
-  vault: "与交互、确认点击叠加在 A / ×",
-  context_exit: "短按 B 点击右上角按钮：星海=回家、拜访星球=离开、普通场景=手机",
+  interact: "与跳跃叠加在 A / ×（3D 探索不拆开，鼠标/2D 界面自动切为左键确认）",
+  confirm_click: "鼠标模式及 2D 界面下按 A / × 直接左键确认；3D 探索持工具时自动防误挥",
+  vault: "与交互叠加在 A / ×（3D 探索不拆开）",
+  context_exit: "长按 B（≥0.35s）单次点击右上角按钮：星海=回家、拜访星球=离开",
   bag: "X/□ 直按=E；精准种植按住 LB 时用 RB+X 切换底部背包",
-  close_ui: "独立可绑定动作，默认不占用 B",
-  phone: "长按 B 发 Esc；短按 B 走场景按钮",
+  close_ui: "短按 B 发 Esc：关闭当前界面、取消、退出建造或呼出手机（不误用工具）",
+  phone: "独立可绑定 Esc 动作，默认已由短按 B 承担",
   map: "十字键↑ 短按；长按为表情动作",
   emote: "十字键↑ 长按（≥0.35 秒）",
   meal: "十字键↓ 按住；长按在背包里加餐",
@@ -1200,10 +1200,10 @@ function applyState(state){
       cardHeading.textContent = `已自动识别 · ${device.name}`;
       if(currentKind === "playstation"){
         cardCopy.textContent = touchpadState.mode === "mouse"
-          ? "DualSense 触控板当前处于「鼠标模式」：已自动按住 Alt 显现游戏光标，单指移动指针、轻点左半=左键、轻点右半=右键，再按一次触控板切回四向快捷手势。"
+          ? "DualSense 触控板处于「鼠标模式」：单指/右摇杆移光标，按 × 键或轻点左半=左键确认，短按 ○ 发 Esc 返回，再按触控板或 R3 退出。"
           : "DualSense 触控板当前处于「快捷手势模式」：上滑地图 / 下滑相机 / 左滑络米足迹 / 右滑备忘录，按下触控板即可切入鼠标模式并自动显现光标。";
       } else if(lastState && lastState.mouse_mode){
-        cardCopy.textContent = "当前为全局鼠标模式：右摇杆移动系统光标，程序已自动按住 Alt 显现游戏内光标；再按一次 R3 / RS 退出。";
+        cardCopy.textContent = "当前为全局鼠标模式：右摇杆移光标，按 A/× 左键确认，短按 B/○ 发 Esc 返回，按 L1/LB 右键；再按一次鼠标模式键或开始打字自动退出。";
       } else {
         const modLbl = MODELS[currentKind].labels.l1;
         cardCopy.textContent = device.domestic

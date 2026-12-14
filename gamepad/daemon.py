@@ -366,10 +366,14 @@ class Daemon:
         self._capture_until = 0.0
         self._was_capturing = False
         # R3 切换的全局鼠标模式：所有手柄通用，右摇杆继续输出相对鼠标位移，
-        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次 R3（或触控板/打开聊天/物理打字）统一退出。
+        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次鼠标模式键（或触控板/打开聊天/物理打字）统一退出。
         self._mouse_mode = False
         self._pending_mouse_mode_exit = False
         self._was_game_sent = False
+        # 长按型单次触发动作（context_exit 场景按钮 / phone Esc）的边沿锁存，
+        # 避免按住超过 0.35s 后每帧连发或持续按死 Esc。
+        self._context_exit_latched = False
+        self._phone_latched = False
         # 物理按住但已被作废的键：HID 超时 / 断连 / 录键结束后，必须等真正
         # 松开再按一次才允许重新触发，避免旧按住状态在恢复时被当成新按下。
         self._last_pressed: frozenset[Button] = frozenset()
@@ -419,6 +423,8 @@ class Daemon:
         self._mouse_mode = False
         self._pending_mouse_mode_exit = False
         self._was_game_sent = False
+        self._context_exit_latched = False
+        self._phone_latched = False
         self._bag_direction = None
         self._last_menu_at = 0.0
 
@@ -913,7 +919,7 @@ class Daemon:
     ) -> None:
         """仅在菜单过滤之后、确认输入真实送达前台游戏时同步建造模式与工具组。"""
         opened_build = (not menu) and ("planet_build" in tapped)
-        exiting_build = self._build_mode and ("phone" in held or "close_ui" in tapped)
+        exiting_build = self._build_mode and ("phone" in held or "phone" in tapped or "close_ui" in tapped)
 
         if toggling:
             if delivered and not menu and not self._build_toggle_latched:
@@ -975,7 +981,7 @@ class Daemon:
         bag_seen = self.menu_capture.bag_seen
         bag_visible = self.engine.config.menu_navigation and bag_seen is not None
         menu_click = False
-        if Button.EAST not in cmd.pressed:
+        if "phone" not in held:
             self._menu_b_exit_latched = False
         if menu_active or bag_visible:
             if not self._menu_consuming:
@@ -985,12 +991,10 @@ class Daemon:
                 self._menu_armed = True
             self._menu_consuming = True
             self._last_menu_at = now if menu_active else max(self._last_menu_at, bag_seen.captured_at)
-            # 默认长按 B 在菜单里退出：phone(long=east) 达到长按阈值后只发一次
-            # Esc 并结束菜单接管；菜单内短按 B 的场景点击已被下面的 tapped 清空。
+            # 菜单退出：短按 B(close_ui) 直接发一次 Esc 退出；若用户另行绑定了长按 phone 也兼容。
             long_b_exit = (
                 self._menu_armed
                 and not self._menu_b_exit_latched
-                and Button.EAST in cmd.pressed
                 and "phone" in held
             )
             close_menu = self._menu_armed and ("close_ui" in tapped or long_b_exit)
@@ -1219,10 +1223,23 @@ class Daemon:
                 )
 
             mouse_active_before = self._mouse_mode or (self.touchpad.mode == "mouse")
-            r3_just_pressed = Button.R3 in cmd.just_pressed
-            if r3_just_pressed:
-                # 统一鼠标模式出口：只要 R3 鼠标模式或 DualSense 触控板鼠标模式任一开启，
-                # 再按 R3 一律彻底退出两者并立即释放 LALT，杜绝双源互锁「鼠标收不回」。
+            # 建造模式用「普通绑定 + 建造覆盖层」；先解析动作，再按实际绑定处理 show_mouse
+            # （不再写死 Button.R3，用户在工作台改绑鼠标模式也能立即生效）。
+            act_frame = self.resolver.step(
+                cmd.pressed,
+                self.store.effective_bindings(self._build_mode, self._build_tool_group),
+                now=now,
+            )
+
+            tapped = set(act_frame.tapped_actions)
+            held = set(act_frame.held_actions)
+
+            show_mouse_toggled = "show_mouse" in tapped
+            tapped.discard("show_mouse")
+            held.discard("show_mouse")
+            if show_mouse_toggled:
+                # 统一鼠标模式出口：只要全局鼠标模式或 DualSense 触控板鼠标模式任一开启，
+                # 再次触发鼠标模式一律彻底退出两者并立即释放 LALT，杜绝双源互锁「鼠标收不回」。
                 if mouse_active_before:
                     self._exit_mouse_mode_locked(release_all=True, now=now)
                 else:
@@ -1235,22 +1252,12 @@ class Daemon:
                 now=now,
             )
             if tp_event.mode_changed:
-                if tp_event.mode == "gesture" or (mouse_active_before and not r3_just_pressed):
-                    # 玩家点击触控板退出鼠标模式（或在 R3 鼠标模式已开启时点击触控板想收回鼠标）：
+                if tp_event.mode == "gesture" or (mouse_active_before and not show_mouse_toggled):
+                    # 玩家点击触控板退出鼠标模式（或在全局鼠标模式已开启时点击触控板想收回鼠标）：
                     # 同步退出两个鼠标模式源并立即松开 LALT。
                     self._exit_mouse_mode_locked(release_all=True, now=now)
                     tp_event = replace(tp_event, mode="gesture")
-            # 建造模式用「普通绑定 + 建造覆盖层」；长按←切换时先按当前模式解析，
-            # 翻转后下一帧即套用新键位（8ms 延迟不可感知，且避免同帧二次 step 破坏
-            # ChordResolver 的按键计时状态）。
-            act_frame = self.resolver.step(
-                cmd.pressed,
-                self.store.effective_bindings(self._build_mode, self._build_tool_group),
-                now=now,
-            )
 
-            tapped = set(act_frame.tapped_actions)
-            held = set(act_frame.held_actions)
             tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
             # 在菜单过滤后再提取手动建造切换/切组，且把状态翻转推迟到 sink.apply_actions
             # 确认前台送达之后，避免对话菜单内按 Y 或游戏在后台时误切建造模式。
@@ -1260,18 +1267,56 @@ class Daemon:
             tapped.discard("build_toggle")
             held.discard("build_tool_cycle")
             tapped.discard("build_tool_cycle")
-            # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
-            # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
-            # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走
-            # RT(use_tool)，不受影响；F 交互(interact)生效时同样清掉该点击。
-            # P2-2：用带短延迟的抑制器覆盖「先按 A、后按 RT」——点击推迟 60ms，
-            # 窗口内 RT 进入 held 就追溯性取消。截屏菜单导航激活时 bypass，不改其时序。
+
+            # 长按 B(context_exit) 与自定义长按 phone(Esc) 转为单次边沿触发，
+            # 避免按住超过 0.35s 后每帧连点右上角或持续按死 Esc 连退两层菜单。
+            if "context_exit" in held:
+                held.discard("context_exit")
+                if not self._context_exit_latched:
+                    self._context_exit_latched = True
+                    tapped.add("context_exit")
+            else:
+                self._context_exit_latched = False
+
+            if "phone" in held:
+                held.discard("phone")
+                if not self._phone_latched:
+                    self._phone_latched = True
+                    tapped.add("phone")
+            else:
+                self._phone_latched = False
+
+            # 鼠标模式下启用干净的 UI 鼠标操作层：
+            # - A/× 只做纯鼠标左键确认（屏蔽 F/Space 且不被 ClickSuppressor 拦截）；
+            # - 短按 B/○ 发 Esc 返回，屏蔽长按场景按钮防止把瞄好的光标甩飞；
+            # - 屏蔽左摇杆 WASD 防止点菜单时角色乱走。
+            menu = self._menu_consuming
+            mouse_ui_active = (not menu) and (
+                self._mouse_mode or self._auto_show_mouse_hold(device, tp_event.mode)
+            )
+            if mouse_ui_active:
+                held.discard("interact")
+                held.discard("vault")
+                tapped.discard("interact")
+                tapped.discard("vault")
+                tapped.discard("context_exit")
+
+            # 2D 界面光标已可见时（抽卡/商店/活动/弹窗/设置，且未按住 RT 使用工具）：
+            # 放行 A 键确认点击，不再因为同键 interact 被 ClickSuppressor 永久拦截；
+            # 3D 锁光标探索态保持 F+Space 不拆开，同时继续拦截多余左键防手持工具打架。
+            ui_cursor_visible = (
+                not menu
+                and not mouse_ui_active
+                and isinstance(self.sink, InputSink)
+                and USER32 is not None
+                and self.sink.cursor_visible()
+                and ("use_tool" not in held)
+            )
             tapped = self.click_suppressor.submit(
                 tapped, held, self.engine.config.suppress_click_while_tool, now,
-                bypass=self._menu_consuming,
+                bypass=bool(menu or mouse_ui_active or ui_cursor_visible),
             )
             # 仅 DualSense 特殊优化：切到触控板鼠标模式时自动按住 Alt 显现游戏光标。
-            menu = self._menu_consuming
             frame_input = plan_frame_input(
                 cmd, tp_event, held, tapped, self.store.touchpad_swipes,
                 menu_consuming=menu,
@@ -1281,6 +1326,9 @@ class Daemon:
                 ),
                 allow_any_window=self.engine.config.target_any_window,
             )
+            if mouse_ui_active:
+                frame_input["move_x"] = 0.0
+                frame_input["move_y"] = 0.0
             has_enter_tap = any(
                 (spec := ACTIONS_BY_ID.get(act_id)) is not None
                 and VK["ENTER"] in resolve_output_vks(spec.output)
