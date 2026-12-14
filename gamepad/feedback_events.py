@@ -3,7 +3,6 @@ from collections import deque
 import io
 import json
 import math
-from pathlib import Path
 import time
 import wave
 import zipfile
@@ -33,11 +32,18 @@ class Detector:
         self.until = {}
         self.previous = frozenset()
         self.next = 0
+        self.gait = 0
 
     def context(self, now, actions, moving, building, menu):
         for action in actions - self.previous:
             self.until[action] = now + (.95 if action == "vault" else .4)
         self.previous = actions
+        self.gait = 0
+        if moving and not menu:
+            if "slow_walk" in actions:
+                self.gait = 1
+            elif "sprint" in actions:
+                self.gait = 3
         for key, active in (("moving", moving), ("building", building), ("menu", menu),
                             ("ambient", True), ("use_tool", "use_tool" in actions)):
             if active:

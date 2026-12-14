@@ -16,17 +16,18 @@ class Signal:
         lib.pp_mix.argtypes = [Block, Block, F, F, Ptr]
         for fn in (lib.pp_process, lib.pp_voice, lib.pp_mix):
             fn.restype = None
-        self.state = (F * 16)()
-        self.metrics = (F * 68)()
+        self.state = (F * 18)()
+        self.metrics = (F * 71)()
         self.background = Block()
         self.block = Block()
         self.peak = (F * 2)()
         self.cfg = None
 
-    def process(self, pcm, config):
+    def process(self, pcm, config, gait=0):
         if config is not self.cfg:
             self.cfg = config
-            self.params = (F * 7)(*(config[k] for k in ("highPass", "lowPass", "gate", "threshold", "boost", "background", "stepGate")))
+            self.params = (F * 8)(*(config[k] for k in ("highPass", "lowPass", "gate", "threshold", "boost", "background", "stepGate")))
+        self.params[7] = gait
         self.lib.pp_process(pcm, self.background, self.state, self.params, self.metrics)
 
     def clear(self):
@@ -56,7 +57,7 @@ class Mixer:
         self.cooldown = {}
         self.alternate = False
         self.since = None
-        self.blocked = self.duck = 0
+        self.blocked = self.duck = self.last_active = 0
         if self.signal:
             self.signal.clear()
 
@@ -133,14 +134,15 @@ class Mixer:
             left, right = s.peak
         else:
             left, right = min(.45, left * cfg["gain"]), min(.45, right * cfg["gain"])
-        if max(left, right) > .002 or any(b != OFF for b in blocks.values()):
+        if max(left, right) > .012 or any(b != OFF for b in blocks.values()):
+            self.last_active = now
             if self.since is None:
                 self.since = now
             elif now - self.since >= 6:
                 self.blocked = now + 1
                 self.since = None
                 self.voices.clear()
-        else:
+        elif now - self.last_active >= .05:
             self.since = None
         if now < self.blocked:
             if s:

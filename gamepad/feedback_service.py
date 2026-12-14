@@ -29,8 +29,9 @@ class FeedbackService:
         self.epoch = 0
         self.inhibit = False
         self.latest = (0, None, 0, False)
-        self.dropped = 0
+        self.dropped = self.impulses = 0
         self.tests = set()
+        self.connected = None
 
     def start(self):
         self.writer.thread.start()
@@ -235,9 +236,18 @@ class FeedbackService:
             self.mixer.signal.clear()
             return
         signal = self.mixer.signal
-        signal.process(pcm, cfg["dsp"])
+        gait = self.detector.gait
+        if self.latest[3]:
+            from .sink import USER32
+            if USER32 is not None:
+                if USER32.GetAsyncKeyState(0x11) & 0x8000:
+                    gait = 1
+                elif USER32.GetAsyncKeyState(0x02) & 0x8000:
+                    gait = 3
+        signal.process(pcm, cfg["dsp"], gait)
         self.capture_status = "正在采集进程树"
         metrics = signal.metrics
+        self.impulses += int(metrics[70])
         if self.recording is not None:
             frames, spectrum, peak = self.recording
             frames.extend(pcm)
@@ -314,6 +324,9 @@ class FeedbackService:
                 self.next_probe = 0
                 self.tests.clear()
             self.reader, self.key = reader, key
+            if reader and self.connected is not reader and not self.inhibit:
+                self.writer.set(reader)
+            self.connected = reader
         if not reader:
             self.status = dict(usb=False, pid=pid, capture="等待 USB DualSense", output="已停止")
             return
@@ -355,7 +368,7 @@ class FeedbackService:
         elif live or self.mixer.voices or self.hd:
             self.writer.set(reader, out)
         else:
-            if self.writer.desired[0] is not None:
+            if self.writer.desired[0] is not None and self.writer.applied[0] is reader:
                 self.writer.set()
         signal = self.mixer.signal
         if self.hd and self.writer.applied[0] is reader and self.writer.applied[1].audio:
@@ -373,6 +386,8 @@ class FeedbackService:
                            format=self.endpoint_status, verified=verified, capturing=self.capturing,
                            capture=self.capture_status, output="音频触觉" if self.hd else "传统震动" if active else "就绪",
                            voices=[v.effect["id"] for v in self.mixer.voices],
+                           gait=int(signal.metrics[68]) if self.capturing else 0, impulses=self.impulses,
+                           period=round(signal.metrics[69]) if self.capturing else 0,
                            stats=list(self.audio.stats) if self.audio and self.capturing else [],
                            full=self.full, processingMs=self.delay, recording=bool(self.record_at) or self.recording is not None,
                            clip=bool(clip), rms=signal.metrics[0] if signal and live else None,

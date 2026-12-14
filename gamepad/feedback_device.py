@@ -97,7 +97,7 @@ class Writer:
                     state = RESET
                 if old is not reader:
                     self.applied = (None, RESET)
-                    if old is not None:
+                    if old is not None and last != RESET:
                         self._send(old, RESET)
                     last, old = None, reader
                 if reader is None:

@@ -162,6 +162,7 @@
       const a=s.stats||[];
       $("#fb-log").textContent=[
         "PetitPlanet PID  "+(s.pid||"未识别")+"   "+(s.foreground?"前台":"非前台"),
+        "节奏估计  "+(["待检测","慢走","正常","奔跑"][s.gait||0])+"    间隔  "+(s.period||"—")+" ms    冲击数  "+(s.impulses||0),
         s.format, s.endpoint?.id, "当前素材  "+(s.voices?.join(" / ")||"无"),
         "事件队列  "+s.queue+"/16    丢弃  "+s.dropped+"    HID 错误  "+s.hidErrors,
         "采集缓存帧  "+(a[0]??"—")+" / 1920    欠载  "+(a[1]??"—")+"    溢出  "+(a[2]??"—"),

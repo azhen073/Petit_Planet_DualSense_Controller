@@ -150,6 +150,36 @@ class DSPTests(unittest.TestCase):
         self.assertEqual(m.render(cfg, 6.01, False, True).left, 0)
         self.assertGreater(m.render(cfg, 7.1, False, True).left, 0)
 
+    def test_cadence_from_audio_without_periodic_fake_steps(self):
+        burst = PCM(*(int(sum(1800 * math.sin(f * math.tau * (i // 2) / 48000)
+                               for f in (110, 450, 1100, 2300, 5100, 9400))) for i in range(960)))
+        for period, expected in ((45, 1), (33, 2), (28, 3)):
+            with self.subTest(period=period):
+                self.s.clear()
+                hits = []
+                for i in range(8 * period):
+                    self.s.process(burst if i % period < 4 else PCM(), self.cfg["dsp"])
+                    if self.s.metrics[70]:
+                        hits.append(i)
+                self.assertEqual(hits, list(range(period, 8 * period, period)))
+                self.assertEqual(self.s.metrics[68], expected)
+                for _ in range(120):
+                    self.s.process(PCM(), self.cfg["dsp"])
+                    self.assertEqual(self.s.metrics[70], 0)
+                self.assertEqual(self.s.metrics[68], 0)
+
+    def test_control_and_sprint_are_hints_only(self):
+        d = Detector()
+        d.context(1, {"slow_walk"}, True, False, False)
+        self.assertEqual(d.gait, 1)
+        d.context(1.02, {"sprint"}, True, False, False)
+        self.assertEqual(d.gait, 3)
+        d.context(1.03, {"slow_walk"}, True, False, True)
+        self.assertEqual(d.gait, 0)
+        for _ in range(60):
+            self.s.process(PCM(), self.cfg["dsp"], 3)
+            self.assertFalse(self.s.metrics[70])
+
     def test_no_pid_and_no_endpoint(self):
         with self.assertRaises(OSError):
             self.audio.capture(0)

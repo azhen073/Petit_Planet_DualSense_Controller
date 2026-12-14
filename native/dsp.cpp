@@ -97,6 +97,14 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
     // Audio-only cadence emphasis. Require coincident texture in multiple
     // bands; do not generate synthetic steps from an oscillator or a stick.
     bool cadence = cfg[6] > 0;
+    // Gait hints are valid only while the corresponding controls are held.
+    // Otherwise infer a period from recent sound onsets. Never free-run.
+    float& interval = state[16];
+    float& alternate = state[17];
+    if (age > 65) interval = 0;
+    int gait = int(cfg[7]);
+    if (!gait && interval > 0) gait = interval > 39 ? 1 : (interval < 31 ? 3 : 2);
+    int refractory = gait == 1 ? 31 : gait == 3 ? 21 : 24;
     if (cadence) {
         auto magnitude = [&](int lo, int hi) {
             float energy = 0;
@@ -105,14 +113,18 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
         };
         float texture = magnitude(34, 70);
         float air = magnitude(70, 155);
-        float gate = cfg[6] * .00001f;
+        float gate = cfg[6] * .00001f * (gait == 1 ? .86f : gait == 3 ? 1.12f : 1.f);
         float& floor = state[15];
-        onset = texture > gate && air > gate * .68f && texture + air > floor * 1.28f &&
+        onset = texture > gate && air > gate * .68f && texture + air > std::max(floor * 1.28f, gate * 2.2f) &&
                 magnitude(16, 34) > gate * .6f && magnitude(3, 8) + magnitude(8, 16) > gate * 2;
         floor += .033f * (texture + air - floor);
     }
-    if (onset && age >= (cadence ? 26 : 17) && warmup >= 15 && bass > cfg[2]) {
+    if (onset && age >= (cadence ? refractory : 17) && warmup >= 15 && bass > cfg[2]) {
+        if (alternate && age >= 21 && age <= 53)
+            interval = interval ? .55f * interval + .45f * age : age;
+        alternate = alternate > 0 ? -1.f : 1.f;
         pulse = std::clamp(.38f * lowRise + .08f * highRise, cadence ? .82f : 0.f, 1.f);
+        if (cadence) pulse *= gait == 1 ? .7f : gait == 3 ? 1.12f : 1.f;
         age = 0;
     }
     float accent = pulse * std::exp(-(cadence ? .36f : .22f) * age);
@@ -121,7 +133,8 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
         float hit = std::sin(tau * 90 * t) * std::min(1.f, t * 300) * accent;
         for (int c = 0; c < 2; ++c) {
             float& sample = dst[2*i + c];
-            sample = sample * (cfg[5] + accent * .55f) + hit * cfg[4] * .17f;
+            float pan = cadence && (c ? alternate : -alternate) > 0 ? .58f : 1.f;
+            sample = sample * cfg[5] + (sample * accent * .55f + hit * cfg[4] * .17f) * pan;
         }
     }
     lowFloor += .045f * (bass - lowFloor);
@@ -129,6 +142,9 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
     age = std::min(100.f, age + 1);
     warmup = std::min(20.f, warmup + 1);
     metrics[67] = accent;
+    metrics[68] = cadence ? float(gait) : 0;
+    metrics[69] = interval * 10;
+    metrics[70] = age == 1 ? 1.f : 0.f;
 }
 
 // Parameters per voice: kind, sample offset, duration, start/end Hz, ADSR in ms

@@ -31,7 +31,7 @@ from .menu_navigation import (
     MenuSelection,
 )
 from .profiles import profile_for
-from .sink import USER32, InputSink, cursor_pos, foreground_game_client, game_status, is_admin
+from .sink import MOVE_THRESHOLD, USER32, InputSink, cursor_pos, foreground_game_client, game_status, is_admin
 from .touchpad import TouchpadProcessor
 from .ui import build_fingerprint
 
@@ -1069,7 +1069,8 @@ class Daemon:
             if self.feedback is not None and self._is_dualsense(device):
                 reader = self.manager.feedback_reader(device)
                 actions = frozenset(held | frame_input["tapped_actions"]) if sent and self.sink.last_send_ok else frozenset()
-                self.feedback.publish(reader, gstat, actions, abs(cmd.move_x) + abs(cmd.move_y) > .15,
+                moving = max(abs(frame_input["move_x"]), abs(frame_input["move_y"])) > MOVE_THRESHOLD
+                self.feedback.publish(reader, gstat, actions, moving and sent and self.sink.last_send_ok,
                                       self._build_mode, menu)
             elif self.feedback is not None:
                 self.feedback.invalidate()
