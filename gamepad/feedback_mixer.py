@@ -1,0 +1,149 @@
+"""10 ms scheduling. DSP and waveform inner loops run in PetitAudio."""
+import ctypes as c
+from dataclasses import dataclass
+import math
+
+from .feedback_audio import Block, F, PCM, Ptr
+from .feedback_config import WAVES
+from .feedback_device import OFF, Output, trigger_block
+
+
+class Signal:
+    def __init__(self, lib):
+        self.lib = lib
+        lib.pp_process.argtypes = [PCM, Block, Ptr, Ptr, Ptr]
+        lib.pp_voice.argtypes = [Block, Ptr, Ptr, Ptr]
+        lib.pp_mix.argtypes = [Block, Block, F, F, Ptr]
+        for fn in (lib.pp_process, lib.pp_voice, lib.pp_mix):
+            fn.restype = None
+        self.state = (F * 6)()
+        self.metrics = (F * 67)()
+        self.background = Block()
+        self.block = Block()
+        self.peak = (F * 2)()
+        self.cfg = None
+
+    def process(self, pcm, config):
+        if config is not self.cfg:
+            self.cfg = config
+            self.params = (F * 5)(*(config[k] for k in ("highPass", "lowPass", "gate", "threshold", "boost")))
+        self.lib.pp_process(pcm, self.background, self.state, self.params, self.metrics)
+
+    def clear(self):
+        for buffer in (self.background, self.metrics, self.state, self.block):
+            c.memset(buffer, 0, c.sizeof(buffer))
+
+
+@dataclass
+class Voice:
+    effect: dict
+    priority: int
+    started: float
+    params: object
+    pcm: bytes
+    history: object
+    position: int = 0
+    manual: bool = False
+
+
+class Mixer:
+    def __init__(self, signal):
+        self.signal = signal
+        self.clear()
+
+    def clear(self):
+        self.voices = []
+        self.cooldown = {}
+        self.alternate = False
+        self.since = None
+        self.blocked = self.duck = 0
+        if self.signal:
+            self.signal.clear()
+
+    def play(self, cfg, effect, now, samples, manual=False):
+        track = cfg["tracks"][effect["track"]]
+        key = effect["id"]
+        if not manual and (not effect["enabled"] or not track["enabled"] or now < self.cooldown.get(key, 0)):
+            return False
+        priority = 300 if manual else effect["priority"] + track["priority"]
+        if len(self.voices) >= 8:
+            weak = min(self.voices, key=lambda v: v.priority)
+            if weak.priority > priority:
+                return False
+            self.voices.remove(weak)
+        if not manual:
+            self.cooldown[key] = now + effect["cooldown"] / 1000
+            self.duck = now + max(.12, effect["ms"] / 1000)
+        left, right = effect["left"], effect["right"]
+        if key == "Footstep":
+            if self.alternate:
+                left, right = right, left
+            self.alternate = not self.alternate
+        gain = 1 if manual else track["gain"]
+        pcm = samples.get(effect["wav"], b"")
+        if effect["wave"] == "wav" and not pcm:
+            return False
+        params = (F * 14)(WAVES.index(effect["wave"]), 0, effect["ms"], effect["hz"],
+                          effect["endHz"], effect["attack"], effect["decay"], effect["sustain"],
+                          effect["release"], left * gain, right * gain, len(pcm) // 4,
+                          effect["repeats"], int(now * 1000) % 65536)
+        self.voices.append(Voice(effect, priority, now, params, pcm, (F * 2)(), manual=manual))
+        self.voices.sort(key=lambda voice: -voice.priority)
+        return True
+
+    def render(self, cfg, now, hd, live):
+        s = self.signal
+        if s:
+            c.memset(s.block, 0, c.sizeof(s.block))
+        self.voices = [v for v in self.voices if v.position < v.effect["ms"] * 48
+                       and now - v.started < v.effect["ms"] / 1000 + .04]
+        left = right = 0
+        trigger = cfg["tracks"]["Trigger"]
+        blocks = {}
+        for voice in self.voices:
+            p, effect = voice.params, voice.effect
+            p[1] = voice.position
+            if s:
+                s.lib.pp_voice(s.block, p, voice.pcm or None, voice.history)
+            else:
+                # HID emergency fallback even when the optional DLL cannot load.
+                period = effect["ms"] / effect["repeats"]
+                ms = (voice.position / 48 + 5) % period
+                env = min(1, ms / max(1, p[5]), (period - ms) / max(1, p[8]))
+                if ms > p[5]:
+                    env *= 1 - (1 - p[7]) * min(1, (ms - p[5]) / max(1, p[6]))
+                if p[12] == 1 or ms < period * .68:
+                    left += p[9] * env
+                    right += p[10] * env
+            if cfg["triggers"] and trigger["enabled"] and cfg["gain"] > 0:
+                for side in ("l2", "r2"):
+                    if side not in blocks and effect["trigger"] in (side, "both"):
+                        spec = cfg[side]
+                        force = trigger["gain"] * min(1, cfg["gain"] * 2)
+                        if spec["mode"] == "dynamic":
+                            force *= .25 + .75 * abs(math.sin(math.pi * voice.position / (48 * p[2])))
+                        blocks[side] = trigger_block(spec, force)
+            voice.position += 480
+        bg = cfg["tracks"]["Environment"]
+        bed = bg["gain"] if live and bg["enabled"] and cfg["mode"] != "event" else 0
+        if cfg["mode"] == "mixed":
+            bed *= .08 if now < self.duck else .32
+        if s:
+            s.lib.pp_mix(s.block, s.background, cfg["gain"], bed, s.peak)
+            left, right = s.peak
+        else:
+            left, right = min(.45, left * cfg["gain"]), min(.45, right * cfg["gain"])
+        if max(left, right) > .002 or any(b != OFF for b in blocks.values()):
+            if self.since is None:
+                self.since = now
+            elif now - self.since >= 6:
+                self.blocked = now + 1
+                self.since = None
+                self.voices.clear()
+        else:
+            self.since = None
+        if now < self.blocked:
+            if s:
+                c.memset(s.block, 0, c.sizeof(s.block))
+            return Output(audio=hd)
+        return Output(0 if hd else left, 0 if hd else right, audio=hd, **blocks)

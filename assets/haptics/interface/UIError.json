@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "UIError",
+  "name": "操作失败",
+  "group": "interface",
+  "track": "Interface",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 190,
+  "wave": "pulse",
+  "hz": 125,
+  "endHz": 42,
+  "ms": 190,
+  "left": 0.3,
+  "right": 0.3,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 2,
+  "wav": "",
+  "trigger": "none"
+}

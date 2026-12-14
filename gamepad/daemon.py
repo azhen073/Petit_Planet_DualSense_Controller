@@ -18,6 +18,7 @@ from .frame_input import (
     plan_frame_input,
 )
 from .haptic_config import HapticStore
+from .feedback_service import FeedbackService
 from .haptic_runtime import HapticRuntime
 from .hid_native import DUALSENSE_PIDS, SONY_VID
 from .model import Button, Kind, Reading
@@ -297,6 +298,8 @@ class Daemon:
         self.store = store or BindingStore()
         self.haptic_store = haptic_store or HapticStore()
         self.haptic_runtime = HapticRuntime()
+        self.feedback = None
+        self.feedback_error = ""
         # 真实游戏事件注入点；没有检测器时保持为空，触觉层绝不凭 A 键猜钓鱼事件。
         self.haptic_game_events: dict = {}
         self.resolver = ChordResolver()
@@ -381,7 +384,10 @@ class Daemon:
         self.sink.release_all()
         self._reset_pipeline_locked()
         self.haptic_runtime.reset()
-        self.manager.clear_feedback(self._device())
+        if self.feedback is not None:
+            self.feedback.invalidate()
+        if not self._is_dualsense(self._device()):
+            self.manager.clear_feedback(self._device())
 
     def _invalidate_held_keys_locked(self) -> None:
         """作废旧按住序列：释放输出并记住当前物理按键，等松开后才重新触发。"""
@@ -543,6 +549,14 @@ class Daemon:
 
     def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
         with self._op_lock:
+            if self._is_dualsense(self._device()):
+                if not self.feedback:
+                    return False
+                try:
+                    self.feedback.command("rumble", dict(strength=strength, duration=duration))
+                    return True
+                except ValueError:
+                    return False
             return self.manager.rumble(self._device(), strength=strength, duration=duration)
 
     def set_haptic_game_events(self, events: dict) -> dict:
@@ -551,59 +565,11 @@ class Daemon:
             return dict(self.haptic_game_events)
 
     def test_haptics(self) -> bool:
-        # 震动功能已按用户要求整体停用：测试按钮也不再向设备发送任何反馈。
-        return False
+        return self.rumble()
 
     def test_wheel(self, direction: int = 1, count: int = 3) -> bool:
         """界面诊断用：直接向系统发滚轮事件，不要求游戏前台。"""
         return self.sink.wheel_test(direction, count)
-
-    def _fire_haptics(
-        self,
-        frame,
-        tapped: set[str],
-        move_x: float,
-        move_y: float,
-        now: float,
-        rt: float = 0.0,
-        *,
-        allow: bool,
-    ) -> None:
-        """把这一帧翻译成情境触觉事件并下发；关闭命令不受前台限制。"""
-        # 即使输入没送达游戏也要推进运行时状态，否则松开 RT 后张力不会衰减、震动会残留。
-        commands = self.haptic_runtime.frame(
-            held=frame.held_actions,
-            tapped=frozenset(tapped),
-            move_x=move_x,
-            move_y=move_y,
-            now=now,
-            config=self.haptic_store,
-            rt=rt,
-            game_events=self.haptic_game_events,
-        )
-        if not commands:
-            return
-        with self._op_lock:
-            device = self._device()
-            for fb in commands:
-                if fb.clear:
-                    # 清理命令必须始终执行，否则切到后台时持续扳机震动会残留。
-                    self.manager.clear_feedback(device)
-                    continue
-                if not allow:
-                    continue
-                self.manager.feedback(
-                    device,
-                    fb.rumble,
-                    trigger_strength=fb.trigger_strength,
-                    trigger_frequency=fb.trigger_frequency,
-                    trigger=fb.trigger,
-                    trigger_ramp=fb.trigger_ramp,
-                    high=fb.high,
-                    low=fb.low,
-                    duration=fb.duration,
-                    auto_off=not fb.sustained,
-                )
 
     def _hotkey(self) -> None:
         if USER32 is None:
@@ -956,6 +922,8 @@ class Daemon:
 
             reading = self.manager.read(device)
             if not reading.connected:
+                if self.feedback is not None:
+                    self.feedback.invalidate()
                 # 蓝牙/USB 偶尔只丢一帧，立刻松手会让玩家感觉「断连」和按键卡住。
                 self._disconnect_frames += 1
                 if self._disconnect_frames >= DISCONNECT_GRACE_FRAMES:
@@ -1023,6 +991,8 @@ class Daemon:
 
             # 录制按键模式下只向界面回传实时按键，不向游戏发送控制事件
             if capturing:
+                if self.feedback is not None:
+                    self.feedback.invalidate()
                 if self.sink.active:
                     self.sink.release_all()
                 self.hub.publish(
@@ -1096,13 +1066,13 @@ class Daemon:
             )
             sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)
 
-            # 触觉反馈已整体停用：主循环不再调用 _fire_haptics，运行时不会产生任何
-            # 手柄震动或扳机效果。底层模块保留，便于以后按需恢复。
-            # self._fire_haptics(
-            #     act_frame, frame_input["tapped_actions"], cmd.move_x, cmd.move_y, now,
-            #     rt=reading.right_trigger,
-            #     allow=sent and not capturing,
-            # )
+            if self.feedback is not None and self._is_dualsense(device):
+                reader = self.manager.feedback_reader(device)
+                actions = frozenset(held | frame_input["tapped_actions"]) if sent and self.sink.last_send_ok else frozenset()
+                self.feedback.publish(reader, gstat, actions, abs(cmd.move_x) + abs(cmd.move_y) > .15,
+                                      self._build_mode, menu)
+            elif self.feedback is not None:
+                self.feedback.invalidate()
 
             active_actions = sorted(held | frame_input["tapped_actions"])
             if menu_click and sent and self.sink.last_send_ok:
@@ -1142,6 +1112,12 @@ class Daemon:
         bg_thread: threading.Thread | None = None
         menu_thread: threading.Thread | None = None
         if not stop.is_set():
+            try:
+                self.feedback = FeedbackService()
+                self.feedback.start()
+            except Exception as exc:
+                self.feedback_error = str(exc)
+                self.feedback = None
             self._bg_monitor_active = True
             bg_thread = threading.Thread(
                 target=self._background_monitor,
@@ -1225,6 +1201,9 @@ class Daemon:
                     self.sink.release_all_bounded(3)
                     self._reset_pipeline_locked()
                     self.haptic_runtime.reset()
-                    self.manager.clear_feedback(self._device())
+                    if self.feedback is not None:
+                        self.feedback.close()
+                    if not self._is_dualsense(self._device()):
+                        self.manager.clear_feedback(self._device())
                     self.manager.close()
                     self.hub.publish(active_actions=[], active_modifiers=[])

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "ItemPickup",
+  "name": "拾取",
+  "group": "collection",
+  "track": "Interaction",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 190,
+  "wave": "sine",
+  "hz": 175,
+  "endHz": 42,
+  "ms": 160,
+  "left": 0.4,
+  "right": 0.5,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 2,
+  "wav": "",
+  "trigger": "none"
+}

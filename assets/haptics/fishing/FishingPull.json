@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FishingPull",
+  "name": "收线",
+  "group": "fishing",
+  "track": "Trigger",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 850,
+  "wave": "sine",
+  "hz": 68,
+  "endHz": 42,
+  "ms": 850,
+  "left": 0.32,
+  "right": 0.55,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

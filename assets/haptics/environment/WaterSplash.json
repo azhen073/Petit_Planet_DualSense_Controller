@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "WaterSplash",
+  "name": "水花",
+  "group": "environment",
+  "track": "Environment",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 220,
+  "wave": "noise",
+  "hz": 200,
+  "endHz": 42,
+  "ms": 220,
+  "left": 0.4,
+  "right": 0.55,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

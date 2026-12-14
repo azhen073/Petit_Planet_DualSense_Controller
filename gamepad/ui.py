@@ -29,6 +29,8 @@ def _resolve_ui_dir() -> Path:
 
 UI_DIR = _resolve_ui_dir()
 UI_ASSET_TYPES = {
+    "/feedback.js": "text/javascript; charset=utf-8",
+    "/feedback.css": "text/css; charset=utf-8",
     "/workbench.css": "text/css; charset=utf-8",
     "/workbench-api.js": "text/javascript; charset=utf-8",
     "/workbench.js": "text/javascript; charset=utf-8",
@@ -253,7 +255,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _RequestError(400, "invalid content-length") from exc
             if length < 0:
                 raise _RequestError(400, "invalid content-length")
-            if length > MAX_REQUEST_BYTES:
+            if length > (1600000 if self.path == "/api/feedback/import" else MAX_REQUEST_BYTES):
                 raise _RequestError(413, "request body too large")
 
         raw = self.rfile.read(length) if length else b"{}"
@@ -277,6 +279,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/state":
             self._json(self.hub.snapshot())
+            return
+        if path in ("/api/feedback", "/api/feedback/state"):
+            owner = self.hub.owner
+            service = getattr(owner, "feedback", None)
+            if service:
+                self._json(service.state(full=path == "/api/feedback"))
+            else:
+                self._json({"error": getattr(owner, "feedback_error", "") or "反馈服务未就绪"}, 503)
             return
         if path == "/api/haptics":
             self._json(self.hub.haptics())
@@ -307,6 +317,17 @@ class _Handler(BaseHTTPRequestHandler):
             payload = self._read_json()
         except _RequestError as exc:
             self._json({"ok": False, "error": exc.message}, code=exc.status)
+            return
+
+        if path.startswith("/api/feedback/"):
+            service = getattr(self.hub.owner, "feedback", None)
+            if not service:
+                self._json({"error": "反馈服务未就绪"}, 503)
+                return
+            try:
+                self._json(service.command(path[14:], payload))
+            except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/api/toggle":

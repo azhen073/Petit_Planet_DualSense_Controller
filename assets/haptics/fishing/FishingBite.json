@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "FishingBite",
+  "name": "咬钩",
+  "group": "fishing",
+  "track": "Interaction",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 190,
+  "wave": "pulse",
+  "hz": 115,
+  "endHz": 42,
+  "ms": 180,
+  "left": 0.3,
+  "right": 0.7,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

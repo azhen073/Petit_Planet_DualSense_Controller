@@ -484,6 +484,18 @@ def is_game_foreground() -> bool:
     return False
 
 
+def game_audio_pid(hwnd: int) -> int:
+    if not hwnd or USER32 is None:
+        return 0
+    pid = wintypes.DWORD()
+    USER32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    if _window_process_exe(hwnd) not in GAME_EXE_NAMES:
+        return 0
+    confirmed = wintypes.DWORD()
+    USER32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(confirmed))
+    return pid.value if confirmed.value == pid.value else 0
+
+
 def game_status() -> dict:
     hwnd = find_game_window()
     admin = is_admin()
@@ -511,6 +523,7 @@ def game_status() -> dict:
     elevated = is_window_elevated(hwnd)
     return {
         "game_running": True,
+        "game_pid": game_audio_pid(hwnd),
         "foreground": fg,
         "game_title": _window_title(hwnd) or "PetitPlanet.exe",
         "is_admin": admin,
