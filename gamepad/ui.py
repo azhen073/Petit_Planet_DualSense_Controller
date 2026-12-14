@@ -295,6 +295,8 @@ class _Handler(BaseHTTPRequestHandler):
             target = UI_DIR / "index.html"
             if target.is_file():
                 html = target.read_text(encoding="utf-8")
+                html = html.replace("</head>", '<link rel="stylesheet" href="feedback.css"></head>')
+                html = html.replace("</body>", '<script src="feedback.js"></script></body>')
                 boot = safe_json_for_script(self.hub.snapshot())
                 html = html.replace("<!--BOOT-->", f"<script>window.__BOOT__={boot};</script>")
                 self._write(200, html.encode("utf-8"), "text/html; charset=utf-8")

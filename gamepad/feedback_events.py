@@ -46,7 +46,7 @@ class Detector:
     def match(self, now, metrics, templates):
         if not templates or metrics[2] < .012 or metrics[0] < .018 or now < self.next:
             return
-        vector = normalized(metrics[3:])
+        vector = normalized(metrics[3:67])
         if not vector:
             return
         scores = {}

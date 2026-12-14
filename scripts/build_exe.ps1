@@ -43,7 +43,10 @@ $pyiArgs = @(
     "--specpath", $BuildDir
 )
 
-$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js")
+& (Join-Path $PSScriptRoot "build_haptic_native.ps1")
+$pyiArgs += @("--add-binary", ((Join-Path $Root "build\haptics\PetitAudio.dll") + ";."))
+$pyiArgs += @("--add-data", ((Join-Path $Root "assets\haptics") + ";assets/haptics"))
+$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js", "feedback.js", "feedback.css")
 foreach ($UiFile in $UiFiles) {
     $pyiArgs += @("--add-data", ((Join-Path $Root "ui\$UiFile") + ";ui"))
 }

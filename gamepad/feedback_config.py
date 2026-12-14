@@ -24,7 +24,7 @@ LIMITS = {
     "ms": (30, 3000), "attack": (0, 1000), "decay": (0, 1000), "release": (5, 1000),
     "repeats": (1, 8), "start": (0, 9), "end": (0, 9), "force": (0, 4), "frequency": (1, 100),
     "highPass": (15, 150), "lowPass": (60, 400), "gate": (0, .1),
-    "threshold": (.01, .8), "boost": (0, 6),
+    "threshold": (.01, .8), "boost": (0, 6), "background": (0, 1), "stepGate": (0, 500),
 }
 
 
@@ -36,9 +36,9 @@ def defaults():
     if not effects:
         raise ValueError("触觉素材库缺失")
     trigger = dict(mode="fixed", force=2, start=2, end=8, frequency=35)
-    return dict(version=1, enabled=False, gain=.32, mode="mixed", pause=True, triggers=False,
+    return dict(version=1, enabled=False, gain=.48, mode="audio", pause=True, triggers=False,
                 tracks={name: dict(enabled=True, gain=.8, priority=50) for name in TRACKS},
-                dsp=dict(highPass=32, lowPass=210, gate=.004, threshold=.16, boost=1.5),
+                dsp=dict(highPass=32, lowPass=210, gate=.00065, threshold=.1, boost=4, background=.022, stepGate=150),
                 l2=trigger, r2=dict(trigger), effects=effects)
 
 
@@ -58,7 +58,7 @@ def merge(cfg, patch):
         elif k in LIMITS:
             lo, hi = LIMITS[k]
             valid = (type(v) in (float, int) and lo <= v <= hi and
-                     (k in ("gain", "left", "right", "sustain", "gate", "threshold", "boost")
+                     (k in ("gain", "left", "right", "sustain", "gate", "threshold", "boost", "background")
                       or type(v) is int))
         elif k == "mode":
             valid = v in (TRIGGERS if "force" in cfg else ("audio", "event", "mixed"))

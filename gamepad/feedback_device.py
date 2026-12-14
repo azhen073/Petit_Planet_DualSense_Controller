@@ -73,7 +73,7 @@ class Writer:
         self.thread = threading.Thread(target=self._run, name="petitpad-hid-output", daemon=True)
 
     def set(self, reader=None, state=RESET):
-        self.desired = (reader, state, time.monotonic() + .12)
+        self.desired = (reader, state, time.perf_counter() + .12)
         self.wake.set()
 
     def _send(self, reader, state):
@@ -93,7 +93,7 @@ class Writer:
                 self.wake.wait(.03)
                 self.wake.clear()
                 reader, state, expires = self.desired
-                if time.monotonic() >= expires:
+                if time.perf_counter() >= expires:
                     state = RESET
                 if old is not reader:
                     self.applied = (None, RESET)

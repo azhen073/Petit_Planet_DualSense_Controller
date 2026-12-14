@@ -220,6 +220,11 @@ API HRESULT pp_write(Session* s, const float* stereo) {
     if (s->started && !padding) ++s->starved;
     if (padding + 480 > s->size) return S_FALSE;
     BYTE* p = nullptr;
+    // Keep one engine period in reserve. Re-prime after a scheduling stall.
+    if (!padding && s->size >= 960) {
+        CHECK(s->output->GetBuffer(480, &p));
+        CHECK(s->output->ReleaseBuffer(480, AUDCLNT_BUFFERFLAGS_SILENT));
+    }
     CHECK(s->output->GetBuffer(480, &p));
     for (int i = 0; i < 480 * 4; ++i) {
         float v = (i % 4 < 2) ? 0 : stereo[(i / 4) * 2 + i % 4 - 2];

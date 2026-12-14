@@ -1,6 +1,6 @@
 """Application boundary for Petit Planet feedback. No hardware calls from HTTP or input."""
 from collections import deque
-import contextlib
+import ctypes as c
 import threading
 import time
 
@@ -24,6 +24,7 @@ class FeedbackService:
         self.done = threading.Event()
         self.worker = threading.Thread(target=self._run, name="petitpad-feedback", daemon=True)
         self.status = {}
+        self.record_at = 0
         self.clip = None
         self.epoch = 0
         self.inhibit = False
@@ -36,7 +37,7 @@ class FeedbackService:
         self.worker.start()
 
     def publish(self, reader, game, actions, moving, building, menu):
-        now = time.monotonic()
+        now = time.perf_counter()
         self.latest = (now, reader, game.get("game_pid", 0), game.get("foreground", False))
         if self.store.config["enabled"] and reader:
             self.frames.append((now, actions, moving, building, menu))
@@ -47,6 +48,7 @@ class FeedbackService:
             self.stop()
 
     def stop(self, emergency=False):
+        self.record_at = 0
         if emergency:
             self.inhibit = True
         self.epoch += 1
@@ -73,6 +75,8 @@ class FeedbackService:
     def command(self, op, data):
         if op == "stop":
             self.stop(True)
+        elif op == "cut":
+            self.stop()
         elif op == "resume":
             self.inhibit = False
         elif op in ("save", "reset"):
@@ -80,6 +84,20 @@ class FeedbackService:
             self.stop()
         elif op == "import":
             return {"wav": self.store.upload(data["data"])}
+        elif op == "wave":
+            from .feedback_audio import DLL
+            signal = Signal(c.CDLL(str(DLL)))
+            mixer = Mixer(signal)
+            cfg = self.store.config
+            effect = cfg["effects"][data["id"]]
+            mixer.play(cfg, effect, 0, self.store.samples, manual=True)
+            left, right = [], []
+            stride = max(1, effect["ms"] * 48 // 960)
+            for i in range(0, effect["ms"], 10):
+                mixer.render(cfg, i / 1000, True, False)
+                left.extend(signal.block[::stride * 2])
+                right.extend(signal.block[1::stride * 2])
+            return dict(left=left, right=right)
         elif op == "verify":
             key = self.status.get("endpoint", {}).get("key")
             if not key or not all((key, side) in self.tests for side in ("ch3", "ch4")):
@@ -102,13 +120,17 @@ class FeedbackService:
             if op in ("l2", "r2") and (not cfg["triggers"] or not cfg["tracks"]["Trigger"]["enabled"]
                                        or cfg[op]["mode"] == "off"):
                 raise ValueError("请先启用扳机和对应预设")
-            if op == "record" and not self.status.get("capturing"):
-                raise ValueError("需先启用反馈并开始捕获星布谷地")
+            if op == "record":
+                if not cfg["enabled"] or not self.latest[2]:
+                    raise ValueError("需先启用反馈并启动星布谷地")
+                self.record_at = time.perf_counter() + 6
+                self.clip = None
+                return {"ok": True}
             if op in ("ch3", "ch4") and not self.status.get("endpoint"):
                 raise ValueError("没有匹配的四声道端点")
             if len(self.commands) >= self.commands.maxlen:
                 raise ValueError("测试队列已满")
-            self.commands.append((time.monotonic(), self.epoch, op, data))
+            self.commands.append((time.perf_counter(), self.epoch, op, data))
         else:
             raise ValueError("未知操作")
         return {"ok": True}
@@ -138,9 +160,9 @@ class FeedbackService:
             self.unverified = ""
             self.delay = None
             self.full = 0
-            deadline = time.monotonic()
+            deadline = time.perf_counter()
             while not self.done.is_set():
-                now = time.monotonic()
+                now = time.perf_counter()
                 try:
                     self._tick(now)
                 except Exception as exc:
@@ -149,10 +171,15 @@ class FeedbackService:
                     self._reset()
                     self.done.wait(.1)
                 deadline += .01 if self.reader else .05
-                after = time.monotonic()
+                after = time.perf_counter()
                 if deadline < after - .01:
                     deadline = after
-                self.done.wait(max(0, deadline - after))
+                # CPython 3.12 uses a high-resolution waitable timer for sleep.
+                # Event.wait can round 10 ms up to a full Windows scheduler tick.
+                if self.reader:
+                    time.sleep(max(0, deadline - after))
+                else:
+                    self.done.wait(max(0, deadline - after))
         except Exception as exc:
             self._error("反馈线程停止 " + str(exc))
         finally:
@@ -215,7 +242,7 @@ class FeedbackService:
             frames, spectrum, peak = self.recording
             frames.extend(pcm)
             if metrics[2] > peak:
-                spectrum, peak = metrics[3:], metrics[2]
+                spectrum, peak = metrics[3:67], metrics[2]
             self.recording = (frames, spectrum, peak)
             if len(frames) >= 384000:
                 self.clip = self.recording
@@ -233,10 +260,6 @@ class FeedbackService:
                 return
             if epoch != self.epoch or now - created > .25:
                 self.dropped += 1
-                continue
-            if op == "record":
-                self.clip = None
-                self.recording = (bytearray(), [], 0)
                 continue
             effect = cfg["effects"].get(data.get("id"), cfg["effects"]["UIConfirm"])
             if op != "preview":
@@ -303,12 +326,18 @@ class FeedbackService:
                 break
             if live and now - frame[0] < .1:
                 self.detector.context(*frame)
+        if self.record_at and now >= self.record_at:
+            self.record_at = 0
+            if live:
+                self.recording = (bytearray(), [], 0)
+            else:
+                self._error("录制取消，游戏未处于可采集状态")
         if live:
             self._capture(pid, now, cfg)
         else:
             self.capture_status = ("已暂停" if self.inhibit or not cfg["enabled"] else
                                    "等待游戏进入前台" if pid else "未找到可验证的游戏进程")
-        if self.epoch != key[-1] or self.latest[1] is not reader or time.monotonic() - stamp > .18:
+        if self.epoch != key[-1] or self.latest[1] is not reader or time.perf_counter() - stamp > .18:
             return
         if not self.inhibit:
             self._manual(now, cfg)
@@ -338,16 +367,16 @@ class FeedbackService:
             except OSError as exc:
                 self._failed_render(now, exc)
         active = live or bool(self.mixer.voices)
-        self.delay = round((time.monotonic() - now) * 1000, 3) if active else None
+        self.delay = round((time.perf_counter() - now) * 1000, 3) if active else None
         clip = self.clip
         self.status = dict(usb=True, pid=pid, foreground=fg, endpoint=self.endpoint,
                            format=self.endpoint_status, verified=verified, capturing=self.capturing,
                            capture=self.capture_status, output="音频触觉" if self.hd else "传统震动" if active else "就绪",
                            voices=[v.effect["id"] for v in self.mixer.voices],
                            stats=list(self.audio.stats) if self.audio and self.capturing else [],
-                           full=self.full, processingMs=self.delay, recording=self.recording is not None,
+                           full=self.full, processingMs=self.delay, recording=bool(self.record_at) or self.recording is not None,
                            clip=bool(clip), rms=signal.metrics[0] if signal and live else None,
-                           spectrum=signal.metrics[3:] if signal and self.capturing else [],
+                           spectrum=signal.metrics[3:67] if signal and self.capturing else [],
                            left=signal.block[::8] if signal and active else [],
                            right=signal.block[1::8] if signal and active else [],
                            clipWave=list(memoryview(clip[0]).cast("h")[::1200]) if clip else [],

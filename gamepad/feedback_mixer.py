@@ -16,8 +16,8 @@ class Signal:
         lib.pp_mix.argtypes = [Block, Block, F, F, Ptr]
         for fn in (lib.pp_process, lib.pp_voice, lib.pp_mix):
             fn.restype = None
-        self.state = (F * 6)()
-        self.metrics = (F * 67)()
+        self.state = (F * 16)()
+        self.metrics = (F * 68)()
         self.background = Block()
         self.block = Block()
         self.peak = (F * 2)()
@@ -26,7 +26,7 @@ class Signal:
     def process(self, pcm, config):
         if config is not self.cfg:
             self.cfg = config
-            self.params = (F * 5)(*(config[k] for k in ("highPass", "lowPass", "gate", "threshold", "boost")))
+            self.params = (F * 7)(*(config[k] for k in ("highPass", "lowPass", "gate", "threshold", "boost", "background", "stepGate")))
         self.lib.pp_process(pcm, self.background, self.state, self.params, self.metrics)
 
     def clear(self):

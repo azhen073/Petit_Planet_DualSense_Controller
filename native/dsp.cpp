@@ -32,11 +32,11 @@ static void spectrum(Complex* bins, float* out) {
     for (int i = 0; i < 64; ++i) out[i] = std::abs(bins[i]) / 120;
 }
 
-// state: two DC estimators, two low-pass states, amplitude envelope, previous RMS
+// State: DC pair, low-pass pair, envelope, previous RMS, slow floor, phase, two side envelopes.
 API void pp_process(const short* src, float* dst, float* state, const float* cfg, float* metrics) {
     float hp = 1 - std::exp(-tau * cfg[0] / 48000);
     float lp = 1 - std::exp(-tau * cfg[1] / 48000);
-    float power = 0;
+    float power = 0, energy = 0;
     Complex bins[512]{};
     for (int i = 0; i < 480; ++i) {
         float mid = 0, peak = 0;
@@ -50,21 +50,85 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
             float& band = state[ch + 2];
             band += lp * (high - band);
             peak = std::max(peak, std::abs(band));
+            energy += band * band;
             dst[index] = band;
         }
         bins[i] = mid * (.5f - .5f * std::cos(tau * i / 479));
         float& env = state[4];
         env += (peak > env ? .009f : .00045f) * (peak - env);
-        float gain = env > cfg[2] ? cfg[4] : 0.f;
+        // Quiet game mixes need substantial make-up gain. Track the background
+        // slowly so that stationary music has less weight than a new impact.
+        state[6] += .000065f * (env - state[6]);
+        state[7] += tau * 95 / 48000;
+        if (state[7] >= tau) state[7] -= tau;
+        float gate = std::clamp((env - cfg[2]) / std::max(.0002f, cfg[2]), 0.f, 1.f);
+        float emphasis = std::clamp((env - state[6]) / (env + .0001f), 0.f, 1.f);
+        float makeup = std::min(45.f, .28f / (env + .003f));
+        float gain = gate * cfg[4] * makeup * (.33f + .67f * emphasis);
         if (env > cfg[3]) gain *= (.25f + .75f * cfg[3] / env);
-        dst[2*i] *= gain;
-        dst[2*i+1] *= gain;
+        float carrier = std::sin(state[7]);
+        for (int ch = 0; ch < 2; ++ch) {
+            float& value = dst[2*i + ch];
+            float& side = state[8 + ch];
+            side += .002f * (std::abs(value) - side);
+            value = gain * (.65f * value + .7f * carrier * side);
+        }
     }
     metrics[0] = std::sqrt(power / 960);
     metrics[1] = state[4];
     metrics[2] = std::max(0.f, metrics[0] - state[5]);
     state[5] = metrics[0];
     spectrum(bins, metrics + 3);
+    // Relative onset gate. Simultaneous changes across bands reject sustained music.
+    float bass = std::sqrt(energy / 960), high = 0;
+    for (int i = 16; i < 64; ++i) high += metrics[3+i] * metrics[3+i];
+    high = std::sqrt(high);
+    float& lowFloor = state[10];
+    float& highFloor = state[11];
+    float& age = state[12];
+    float& pulse = state[13];
+    float& warmup = state[14];
+    if (warmup == 0) { lowFloor = bass; highFloor = high; age = 20; }
+    float lowRise = bass / (.00035f + lowFloor);
+    float highRise = high / (.00012f + highFloor);
+    bool onset = (lowRise > 1.48f && highRise > 1.18f) ||
+                 (lowRise > 2.05f && metrics[2] > .0007f) ||
+                 (highRise > 3.f && lowRise > 1.12f);
+    // Audio-only cadence emphasis. Require coincident texture in multiple
+    // bands; do not generate synthetic steps from an oscillator or a stick.
+    bool cadence = cfg[6] > 0;
+    if (cadence) {
+        auto magnitude = [&](int lo, int hi) {
+            float energy = 0;
+            for (int i = lo; i < hi; ++i) energy += std::norm(bins[i]);
+            return std::sqrt(energy) / 120;
+        };
+        float texture = magnitude(34, 70);
+        float air = magnitude(70, 155);
+        float gate = cfg[6] * .00001f;
+        float& floor = state[15];
+        onset = texture > gate && air > gate * .68f && texture + air > floor * 1.28f &&
+                magnitude(16, 34) > gate * .6f && magnitude(3, 8) + magnitude(8, 16) > gate * 2;
+        floor += .033f * (texture + air - floor);
+    }
+    if (onset && age >= (cadence ? 26 : 17) && warmup >= 15 && bass > cfg[2]) {
+        pulse = std::clamp(.38f * lowRise + .08f * highRise, cadence ? .82f : 0.f, 1.f);
+        age = 0;
+    }
+    float accent = pulse * std::exp(-(cadence ? .36f : .22f) * age);
+    for (int i = 0; i < 480; ++i) {
+        float t = (age + i / 480.f) * .01f;
+        float hit = std::sin(tau * 90 * t) * std::min(1.f, t * 300) * accent;
+        for (int c = 0; c < 2; ++c) {
+            float& sample = dst[2*i + c];
+            sample = sample * (cfg[5] + accent * .55f) + hit * cfg[4] * .17f;
+        }
+    }
+    lowFloor += .045f * (bass - lowFloor);
+    highFloor += .045f * (high - highFloor);
+    age = std::min(100.f, age + 1);
+    warmup = std::min(20.f, warmup + 1);
+    metrics[67] = accent;
 }
 
 // Parameters per voice: kind, sample offset, duration, start/end Hz, ADSR in ms
