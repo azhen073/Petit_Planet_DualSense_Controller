@@ -13,6 +13,7 @@ from ctypes import wintypes
 
 from .bindings import ACTIONS_BY_ID
 from .engine import Command
+from .input_mode import PETITPAD_EXTRA_INFO
 from .model import Button
 
 INPUT_MOUSE = 0
@@ -512,6 +513,8 @@ def game_status() -> dict:
     if not hwnd:
         return {
             "game_running": False,
+            "game_pid": 0,
+            "game_hwnd": 0,
             "foreground": False,
             "game_title": "",
             "is_admin": admin,
@@ -524,12 +527,135 @@ def game_status() -> dict:
     return {
         "game_running": True,
         "game_pid": game_audio_pid(hwnd),
+        "game_hwnd": int(hwnd),
         "foreground": fg,
         "game_title": _window_title(hwnd) or "PetitPlanet.exe",
         "is_admin": admin,
         "game_elevated": elevated,
         "uipi_blocked": bool(elevated and not admin),
         **diag,
+    }
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def game_window_metrics(hwnd: int | None = None) -> dict:
+    """Query non-injective Win32 geometry, DPI, minimize, and monitor bounds for the game window."""
+    if USER32 is None:
+        return {
+            "running": False,
+            "hwnd": 0,
+            "pid": 0,
+            "title": "",
+            "foreground": False,
+            "minimized": False,
+            "visible": False,
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0,
+            "dpi": 96,
+            "scale": 1.0,
+            "monitor": [0, 0, 1920, 1080],
+        }
+    target = int(hwnd) if hwnd else find_game_window()
+    if not target or not _window_alive(target):
+        return {
+            "running": False,
+            "hwnd": 0,
+            "pid": 0,
+            "title": "",
+            "foreground": False,
+            "minimized": False,
+            "visible": False,
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0,
+            "dpi": 96,
+            "scale": 1.0,
+            "monitor": list(virtual_desktop()),
+        }
+
+    h = wintypes.HWND(target)
+    minimized = False
+    visible = True
+    try:
+        minimized = bool(USER32.IsIconic(h))
+    except (AttributeError, OSError):
+        pass
+    try:
+        visible = bool(USER32.IsWindowVisible(h))
+    except (AttributeError, OSError):
+        pass
+
+    rect = wintypes.RECT()
+    origin = wintypes.POINT()
+    left = top = right = bottom = width = height = 0
+    if not minimized and USER32.GetClientRect(h, ctypes.byref(rect)):
+        if USER32.ClientToScreen(h, ctypes.byref(origin)):
+            width = max(0, int(rect.right - rect.left))
+            height = max(0, int(rect.bottom - rect.top))
+            left = int(origin.x)
+            top = int(origin.y)
+            right = left + width
+            bottom = top + height
+
+    dpi = 96
+    try:
+        if hasattr(USER32, "GetDpiForWindow"):
+            USER32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            USER32.GetDpiForWindow.restype = wintypes.UINT
+            got_dpi = int(USER32.GetDpiForWindow(h) or 0)
+            if got_dpi >= 72:
+                dpi = got_dpi
+    except (AttributeError, OSError, ValueError):
+        dpi = 96
+
+    monitor = list(virtual_desktop())
+    try:
+        if hasattr(USER32, "MonitorFromWindow") and hasattr(USER32, "GetMonitorInfoW"):
+            USER32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            USER32.MonitorFromWindow.restype = wintypes.HANDLE
+            USER32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+            USER32.GetMonitorInfoW.restype = wintypes.BOOL
+            hmon = USER32.MonitorFromWindow(h, 2)  # MONITOR_DEFAULTTONEAREST
+            if hmon:
+                minfo = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+                if USER32.GetMonitorInfoW(hmon, ctypes.byref(minfo)):
+                    rm = minfo.rcMonitor
+                    monitor = [int(rm.left), int(rm.top), int(rm.right - rm.left), int(rm.bottom - rm.top)]
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    return {
+        "running": True,
+        "hwnd": target,
+        "pid": game_audio_pid(target),
+        "title": _window_title(target) or "PetitPlanet.exe",
+        "foreground": is_game_foreground(),
+        "minimized": minimized,
+        "visible": visible,
+        "left": left,
+        "top": top,
+        "right": right,
+        "bottom": bottom,
+        "width": width,
+        "height": height,
+        "dpi": dpi,
+        "scale": round(dpi / 96.0, 3),
+        "monitor": monitor,
     }
 
 
@@ -594,6 +720,7 @@ class InputSink:
         self.active = False
         self.last_send_ok = True
         self.last_error = 0
+        self.on_synthetic_output = None
 
     def foreground_client_size(self) -> tuple[int, int]:
         """前台窗口客户区 (宽, 高)，物理像素（本进程已 DPI aware）。
@@ -646,6 +773,12 @@ class InputSink:
             return False
         self.last_send_ok = True
         self.last_error = 0
+        cb = self.on_synthetic_output
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
         return True
 
     def _key(self, vk: int, down: bool) -> bool:
@@ -661,7 +794,7 @@ class InputSink:
         if vk in ARROW_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
         item = INPUT(type=INPUT_KEYBOARD)
-        item.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+        item.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _mouse_button(self, which: str, down: bool) -> bool:
@@ -673,7 +806,7 @@ class InputSink:
         else:
             flags = MOUSEEVENTF_MIDDLEDOWN if down else MOUSEEVENTF_MIDDLEUP
         item = INPUT(type=INPUT_MOUSE)
-        item.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        item.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _queue_mouse_click(self, which: str) -> None:
@@ -765,7 +898,7 @@ class InputSink:
         if not dx and not dy:
             return False
         item = INPUT(type=INPUT_MOUSE)
-        item.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
+        item.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _move_absolute(self, x: int, y: int) -> bool:
@@ -779,7 +912,7 @@ class InputSink:
         item.mi = MOUSEINPUT(
             dx=nx, dy=ny, mouseData=0,
             dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-            time=0, dwExtraInfo=0,
+            time=0, dwExtraInfo=PETITPAD_EXTRA_INFO,
         )
         return self._send(item)
 
@@ -811,7 +944,7 @@ class InputSink:
             dx=0, dy=0,
             mouseData=delta & 0xFFFFFFFF,
             dwFlags=MOUSEEVENTF_WHEEL,
-            time=0, dwExtraInfo=0,
+            time=0, dwExtraInfo=PETITPAD_EXTRA_INFO,
         )
         ok = self._send(item)
         if ok:
@@ -1101,6 +1234,8 @@ class InputSink:
         self._dither_phase = 0.0
         self._last_delta_x = 0.0
         self._last_delta_y = 0.0
+        self._enter_alt_suppress_until = 0.0
+        self._context_click_target = None
         self._wheel_next_at = 0.0  # 暂停 / 失焦后解除节流，恢复时第一帧即可滚动
         self.active = False
 
