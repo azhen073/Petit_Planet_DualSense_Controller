@@ -12,11 +12,12 @@ from .feedback_mixer import Mixer, Signal
 
 
 class FeedbackService:
-    def __init__(self, store=None, audio_factory=Audio):
+    def __init__(self, store=None, audio_factory=Audio, on_game_event=None):
         self.store = store or Presets()
         self.dataset = Dataset(self.store.root)
         self.detector = Detector()
         self.audio_factory = audio_factory
+        self.on_game_event = on_game_event
         self.frames = deque(maxlen=24)
         self.commands = deque(maxlen=16)
         self.errors = deque(maxlen=12)
@@ -261,6 +262,13 @@ class FeedbackService:
             event = self.detector.match(now, metrics, self.dataset.templates)
             if event:
                 self.mixer.play(cfg, cfg["effects"][event], now, self.store.samples)
+                cb = self.on_game_event
+                if cb is not None:
+                    try:
+                        conf = self.detector.log[-1]["confidence"] if self.detector.log else 1.0
+                        cb(event, conf)
+                    except Exception:
+                        pass
 
     def _manual(self, now, cfg):
         while self.commands:

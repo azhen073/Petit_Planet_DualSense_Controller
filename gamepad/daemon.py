@@ -9,8 +9,10 @@ import threading
 import time
 
 from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
+from .context_manager import ContextManager
 from .devices import GamepadManager, list_hid_pads
 from .engine import Command, ConfigStore, Engine, EngineConfig
+from .event_bus import EventBus
 from .frame_input import (
     CLICK_SUPPRESS_WINDOW as CLICK_SUPPRESS_WINDOW,
     ClickSuppressor,
@@ -21,6 +23,8 @@ from .haptic_config import HapticStore
 from .feedback_service import FeedbackService
 from .haptic_runtime import HapticRuntime
 from .hid_native import DUALSENSE_PIDS, SONY_VID
+from .hud_config import HudConfigStore
+from .hud_service import HudService
 from .model import Button, Kind, Reading
 from .menu_navigation import (
     AVAILABLE as MENU_NAV_AVAILABLE,
@@ -288,6 +292,7 @@ class Daemon:
         store: BindingStore | None = None,
         haptic_store: HapticStore | None = None,
         config_store: ConfigStore | None = None,
+        hud_config_store: HudConfigStore | None = None,
     ) -> None:
         self.hub = hub or Hub()
         self.hub.owner = self
@@ -298,6 +303,16 @@ class Daemon:
         self.store = store or BindingStore()
         self.haptic_store = haptic_store or HapticStore()
         self.haptic_runtime = HapticRuntime()
+        self.event_bus = EventBus()
+        self.context_manager = ContextManager(self.event_bus)
+        self.hud = HudService(
+            binding_store=self.store,
+            context_manager=self.context_manager,
+            event_bus=self.event_bus,
+            config_store=hud_config_store,
+            allow_native=False,
+        )
+        self.hud_error = ""
         self.feedback = None
         self.feedback_error = ""
         # 真实游戏事件注入点；没有检测器时保持为空，触觉层绝不凭 A 键猜钓鱼事件。
@@ -318,6 +333,7 @@ class Daemon:
         self._tool_cycle_latched = False
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
+        self.sink.on_synthetic_output = self.hud.note_synthetic_output
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -473,6 +489,7 @@ class Daemon:
                 build_overrides=data["build_overrides"],
                 touchpad_swipes=data["touchpad_swipes"],
             )
+            self.event_bus.publish("bindings.changed", {"source": "update"}, source="daemon")
             return data
 
     def reset_bindings(self) -> dict:
@@ -490,6 +507,7 @@ class Daemon:
                 build_mode=False,
                 build_tool_group=0,
             )
+            self.event_bus.publish("bindings.changed", {"source": "reset"}, source="daemon")
             return data
 
     def set_touchpad_mode(self, mode: str) -> str:
@@ -1075,6 +1093,44 @@ class Daemon:
             elif self.feedback is not None:
                 self.feedback.invalidate()
 
+            # Shared Perception/Context & fault-isolated HUD publication
+            try:
+                menu_frame = self.menu_capture.latest
+                menu_kind = menu_frame.layout.kind if (menu and menu_frame is not None) else ""
+                self.context_manager.update_window_state(
+                    game_running=bool(gstat.get("game_running")),
+                    foreground=bool(gstat.get("foreground")),
+                    now=now,
+                )
+                self.context_manager.update_input_state(
+                    build_mode=self._build_mode,
+                    build_tool_group=self._build_tool_group,
+                    held_actions=held,
+                    tapped_actions=frame_input["tapped_actions"],
+                    menu_kind=menu_kind,
+                    mouse_mode=self._mouse_mode,
+                    active_tool=str(self.haptic_store.config.get("active_tool", "")),
+                    now=now,
+                )
+                self.hud.publish_input(
+                    device=device,
+                    all_devices=self.devices,
+                    reading=reading,
+                    pressed_buttons=cmd.pressed,
+                    active_actions=frozenset(held | frame_input["tapped_actions"]),
+                    active_modifiers=act_frame.active_modifiers,
+                    build_mode=self._build_mode,
+                    build_tool_group=self._build_tool_group,
+                    nintendo_confirm_east=self.engine.config.nintendo_confirm_east,
+                    game_hwnd=int(gstat.get("game_hwnd", 0) or 0),
+                    game_running=bool(gstat.get("game_running")),
+                    foreground=bool(gstat.get("foreground")),
+                    now=now,
+                )
+            except Exception:
+                # HUD / context errors MUST NEVER interrupt controller input or haptics
+                pass
+
             active_actions = sorted(held | frame_input["tapped_actions"])
             if menu_click and sent and self.sink.last_send_ok:
                 active_actions.append("confirm_click")
@@ -1100,6 +1156,12 @@ class Daemon:
                 **diag,
             )
 
+    def _on_feedback_game_event(self, event_name: str, confidence: float = 1.0) -> None:
+        try:
+            self.context_manager.submit_audio_event(event_name, confidence)
+        except Exception:
+            pass
+
     def run(self, stop: threading.Event | None = None) -> None:
         """120Hz 主循环：只做热键、读手柄、算动作、发输入，不做慢速枚举。
 
@@ -1114,11 +1176,15 @@ class Daemon:
         menu_thread: threading.Thread | None = None
         if not stop.is_set():
             try:
-                self.feedback = FeedbackService()
+                self.feedback = FeedbackService(on_game_event=self._on_feedback_game_event)
                 self.feedback.start()
             except Exception as exc:
                 self.feedback_error = str(exc)
                 self.feedback = None
+            try:
+                self.hud.start(enable_native=True)
+            except Exception as exc:
+                self.hud_error = str(exc)
             self._bg_monitor_active = True
             bg_thread = threading.Thread(
                 target=self._background_monitor,
@@ -1204,6 +1270,10 @@ class Daemon:
                     self.haptic_runtime.reset()
                     if self.feedback is not None:
                         self.feedback.close()
+                    try:
+                        self.hud.stop()
+                    except Exception:
+                        pass
                     if not self._is_dualsense(self._device()):
                         self.manager.clear_feedback(self._device())
                     self.manager.close()

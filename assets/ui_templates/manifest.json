@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "description": "PetitPad UI keyboard prompt template manifest for Petit Planet. Add real captured templates via tools/screenshot_capture and tools/template_editor.",
+  "notes": "No fabricated game screenshots are bundled by default. User templates placed in %LOCALAPPDATA%\\PetitPad\\ui_templates\\manifest.json are automatically loaded alongside this directory.",
+  "templates": []
+}

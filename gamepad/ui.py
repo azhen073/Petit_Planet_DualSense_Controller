@@ -14,7 +14,7 @@ import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 MAX_REQUEST_BYTES = 64 * 1024  # 64 KiB
 # 提前拒绝（403/413/415/400/404）时最多丢弃的请求体，避免无界读取。
@@ -31,6 +31,8 @@ UI_DIR = _resolve_ui_dir()
 UI_ASSET_TYPES = {
     "/feedback.js": "text/javascript; charset=utf-8",
     "/feedback.css": "text/css; charset=utf-8",
+    "/hud.js": "text/javascript; charset=utf-8",
+    "/hud.css": "text/css; charset=utf-8",
     "/workbench.css": "text/css; charset=utf-8",
     "/workbench-api.js": "text/javascript; charset=utf-8",
     "/workbench.js": "text/javascript; charset=utf-8",
@@ -288,6 +290,38 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._json({"error": getattr(owner, "feedback_error", "") or "反馈服务未就绪"}, 503)
             return
+        if path in ("/api/hud", "/api/hud/state"):
+            owner = self.hub.owner
+            hud = getattr(owner, "hud", None)
+            if hud:
+                self._json(hud.state(full=path == "/api/hud"))
+            else:
+                self._json({"error": getattr(owner, "hud_error", "") or "HUD 服务未就绪"}, 503)
+            return
+        if path.startswith("/api/hud/glyph/"):
+            owner = self.hub.owner
+            hud = getattr(owner, "hud", None)
+            if not hud:
+                self._write(503, b"hud unavailable", "text/plain; charset=utf-8")
+                return
+            parts = path[len("/api/hud/glyph/") :].strip("/").split("/")
+            if len(parts) != 2:
+                self._write(404, b"not found", "text/plain; charset=utf-8")
+                return
+            qs = parse_qs(urlsplit(self.path).query)
+            asset = hud.glyphs.get_asset(
+                parts[0],
+                parts[1],
+                variant=(qs.get("variant") or [""])[0],
+                style=(qs.get("style") or ["color"])[0],
+                state=(qs.get("state") or ["normal"])[0],
+                custom_pack=(qs.get("pack") or [""])[0],
+            )
+            if asset is None:
+                self._write(404, b"glyph not found", "text/plain; charset=utf-8")
+                return
+            self._write(200, asset[0], asset[1])
+            return
         if path == "/api/haptics":
             self._json(self.hub.haptics())
             return
@@ -295,8 +329,14 @@ class _Handler(BaseHTTPRequestHandler):
             target = UI_DIR / "index.html"
             if target.is_file():
                 html = target.read_text(encoding="utf-8")
-                html = html.replace("</head>", '<link rel="stylesheet" href="feedback.css"></head>')
-                html = html.replace("</body>", '<script src="feedback.js"></script></body>')
+                html = html.replace(
+                    "</head>",
+                    '<link rel="stylesheet" href="feedback.css"><link rel="stylesheet" href="hud.css"></head>',
+                )
+                html = html.replace(
+                    "</body>",
+                    '<script src="feedback.js"></script><script src="hud.js"></script></body>',
+                )
                 boot = safe_json_for_script(self.hub.snapshot())
                 html = html.replace("<!--BOOT-->", f"<script>window.__BOOT__={boot};</script>")
                 self._write(200, html.encode("utf-8"), "text/html; charset=utf-8")
@@ -329,6 +369,37 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 self._json(service.command(path[14:], payload))
             except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            return
+
+        if path.startswith("/api/hud/"):
+            hud = getattr(self.hub.owner, "hud", None)
+            if not hud:
+                self._json({"ok": False, "error": "HUD 服务未就绪"}, 503)
+                return
+            sub = path[len("/api/hud/") :]
+            try:
+                if sub == "config":
+                    self._json({"ok": True, "config": hud.update_config(payload)})
+                elif sub == "reset":
+                    self._json({"ok": True, "config": hud.reset_config()})
+                elif sub == "preview":
+                    self._json({"ok": True, "preview": hud.preview_frame(payload)})
+                elif sub == "edit":
+                    active = hud.set_edit_mode(bool(payload.get("active", False)))
+                    self._json({"ok": True, "edit_mode": active})
+                elif sub == "scene":
+                    snap = hud.context.set_manual_override(payload.get("scene"))
+                    self._json({"ok": True, "context": snap.as_dict()})
+                elif sub == "layout/export":
+                    self._json({"ok": True, "export": hud.export_layout()})
+                elif sub == "layout/import":
+                    self._json({"ok": True, "config": hud.import_layout(payload)})
+                elif sub == "templates/reload":
+                    self._json({"ok": True, "count": hud.reload_templates()})
+                else:
+                    self._json({"ok": False, "error": "未知 HUD 操作"}, 404)
+            except (ValueError, TypeError, KeyError, OSError) as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             return
 
