@@ -405,6 +405,9 @@ class ReviewAuditFixesTests(unittest.TestCase):
                 overlay=ov,  # type: ignore[arg-type]
                 allow_native=False,
             )
+            # The fake drag below uses one physical pixel per layout unit.
+            # Do not inherit DPI from an actual game open during this test.
+            hud._window_metrics["scale"] = 1.0
             hud.set_edit_mode(True)
             orig_x = hud.config_store.data["hud"]["layout"]["offsetX"]
             orig_y = hud.config_store.data["hud"]["layout"]["offsetY"]
