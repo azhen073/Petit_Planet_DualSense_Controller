@@ -301,7 +301,7 @@ def _read_hid_meta(path: str) -> dict | None:
 
         usage_page = 0
         usage = 0
-        input_len = 0
+        input_len = output_len = 0
         pp = ctypes.c_void_p()
         if hid.HidD_GetPreparsedData(wintypes.HANDLE(handle), ctypes.byref(pp)):
             try:
@@ -310,6 +310,7 @@ def _read_hid_meta(path: str) -> dict | None:
                     usage_page = int(caps.UsagePage)
                     usage = int(caps.Usage)
                     input_len = int(caps.InputReportByteLength)
+                    output_len = int(caps.OutputReportByteLength)
             finally:
                 hid.HidD_FreePreparsedData(pp)
 
@@ -327,6 +328,7 @@ def _read_hid_meta(path: str) -> dict | None:
             "usage_page": usage_page,
             "usage": usage,
             "input_len": input_len,
+            "output_len": output_len,
             "path": path,
         }
     finally:
@@ -758,6 +760,7 @@ def discover(
                     serial=serial,
                     native_hid=True,
                     input_len=int(pad.get("input_len", 0) or 0),
+                    output_len=int(pad.get("output_len", 0) or 0),
                     hid_usage="0x{:02X}/0x{:02X}".format(
                         int(pad.get("usage_page", 0) or 0),
                         int(pad.get("usage", 0) or 0),
@@ -804,7 +807,8 @@ class GamepadManager:
                             reader.close()
                             self._hid_readers.pop(dev.path, None)
                         reader = NativeHidReader(
-                            dev.path, dev.vid, dev.pid, dev.name, input_len=dev.input_len
+                            dev.path, dev.vid, dev.pid, dev.name, input_len=dev.input_len,
+                            output_len=dev.output_len
                         )
                         if reader.start():
                             self._hid_readers[dev.path] = reader
@@ -878,6 +882,11 @@ class GamepadManager:
                         )
                     )
             return devices
+
+    def feedback_reader(self, device):
+        with self._lock:
+            reader = self._hid_readers.get(device.path) if device and device.native_hid else None
+            return reader if reader and reader.usb_feedback_ready else None
 
     def read(self, device: Device) -> Reading:
         with self._lock:

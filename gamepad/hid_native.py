@@ -607,6 +607,7 @@ class NativeHidReader:
         name: str,
         *,
         input_len: int = 0,
+        output_len: int = 0,
         kernel32=None,
         hid=None,
         get_last_error=None,
@@ -643,6 +644,8 @@ class NativeHidReader:
         # DualSense 报告模式跟踪。蓝牙 input_len=78B、USB=64B；一旦见过 0x31
         # 完整报告，后续 0x01 就一定是「回落」到简化报告，不会再是 USB 布局。
         self.input_len = int(input_len or 0)
+        self.output_len = output_len
+        self._output_lock = threading.RLock()
         self.report_mode = ""
         self.recovery_attempts = 0
         self.keepalives_sent = 0
@@ -837,9 +840,27 @@ class NativeHidReader:
         padded[: len(payload)] = payload
         return self._write_raw(handle, bytes(padded))
 
+    @property
+    def usb_feedback_ready(self):
+        return (self.connected and self.vid == SONY_VID and self.pid == 0x0CE6
+                and self.transport == "hid-usb" and self.report_mode == REPORT_MODE_USB_FULL
+                and self.input_len == 64 and self.output_len == 48 and not self._bluetooth_path)
+
+    def write_feedback(self, packet):
+        with self._output_lock:
+            if not self.usb_feedback_ready or len(packet) != 48 or packet[0] != 2:
+                return False
+            handle = self._acquire_handle()
+            if handle is None:
+                return False
+            try:
+                return self._write_raw(handle, packet)
+            finally:
+                self._release_handle()
+
     def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
         """向 DualSense USB 发送一次轻柔震动脉冲。"""
-        if not self.connected:
+        if not self.connected or self.usb_feedback_ready:
             return False
         if self.vid == SONY_VID and self.pid in DUALSENSE_PIDS:
             level = max(0, min(255, int(strength * 180)))
@@ -895,7 +916,7 @@ class NativeHidReader:
         """
         from .haptics import build_bt_report, build_usb_report
 
-        if not self.connected:
+        if not self.connected or self.usb_feedback_ready:
             return False
         if self.vid != SONY_VID or self.pid not in DUALSENSE_PIDS:
             return False
@@ -941,7 +962,7 @@ class NativeHidReader:
         """立即关闭 DualSense 马达与自适应扳机效果。"""
         from .haptics import build_usb_report
 
-        if not self.connected or self.vid != SONY_VID or self.pid not in DUALSENSE_PIDS:
+        if self.usb_feedback_ready or not self.connected or self.vid != SONY_VID or self.pid not in DUALSENSE_PIDS:
             return False
         handle = self._acquire_handle()
         if handle is None:
