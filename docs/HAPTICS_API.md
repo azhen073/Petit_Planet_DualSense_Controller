@@ -1,0 +1,23 @@
+# PetitPad 本地接口
+
+沿用本机 HTTP 服务的 Host 和 Origin 检查。仅接受 JSON 对象。一般请求上限 64 KiB，WAV 导入接口上限 1,600,000 字节。错误返回 error。成功入队不等于硬件确认。接口不接受任意 PID、文件路径、HID 字节、音频设备 ID 或进程名称。
+
+|方法与路径|请求和用途|
+|---|---|
+|GET /api/feedback|完整配置、样本索引和状态|
+|GET /api/feedback/state|usb、pid、foreground、capturing、endpoint、verified、output、voices、processingMs、gait、period、impulses、queue、dropped、hidErrors、errors、log、波形和频谱|
+|POST /api/feedback/save|config 为部分或完整版本 1 配置，校验后原子替换|
+|POST /api/feedback/reset|恢复触觉默认，保留样本与原键位|
+|POST /api/feedback/import|data 为裸 Base64 WAV，返回 wav 哈希，用作效果的 wav 字段并将 wave 设为 wav|
+|POST /api/feedback/wave 或 preview|id 为效果名。前者仅离线生成左右波形，后者预览已存效果|
+|POST /api/feedback/rumble|可选 strength、duration（秒），按当前执行器模式转换|
+|POST /api/feedback/l2 或 r2|按各侧设置测试两秒，需要总扳机开关及对应轨道|
+|POST /api/feedback/ch3、ch4、verify|逐侧试播后人工确认当前校验键|
+|POST /api/feedback/cut、stop、resume|清除当前效果、紧急停止并锁定、解除锁定|
+|POST /api/feedback/record|延迟 6 秒录制 2 秒，未标注前只在进程内保留最近片段|
+|POST /api/feedback/label|event 为素材 ID，positive 为布尔值|
+|POST /api/feedback/remove、export|前者按 key 删除本地标注，后者写入本机 ZIP 并返回 path|
+
+stats 数组依次为待取帧数、采集不足块数、采集溢出包数、最近实取帧数和渲染队列见空次数。full 是渲染空间不足次数。gait 的 0/1/2/3 表示未定、慢走、普通、奔跑。period 为毫秒估计值。impulses 是声音冲击计数，不是游戏步数。log 中 confidence 为相似度。
+
+原 /api/rumble 保留。旧 /api/haptics 配置及 events 字典保留兼容，不作为新系统的真值来源。新配置位于 %LOCALAPPDATA%/PetitPad/feedback/settings.json，未写入时从 assets/haptics 初始化。支持旧文件缺少字段，拒绝未知版本和非法值。无法解析时恢复默认需显式操作并另存 settings.backup.json。
