@@ -30,6 +30,7 @@ class TreeChop:
     # Pool nearby bins to tolerate changes in alignment of the 10 ms blocks.
     BANDS = ((0, 3), (3, 9), (9, 16), (16, 32), (32, 64))
     WOOD = normalized((.33, .57, .62, .32, .21))
+    THUD = normalized((.48, .85, .13, .07, .05))
 
     def __init__(self):
         self.reset()
@@ -38,30 +39,44 @@ class TreeChop:
         self.pressed = pressed
         self.swing = None
         self.peak = 0
+        self.thud = None
         self.quiet_until = 0
 
     def match(self, now, metrics):
         if self.pressed is None:
             return
+        previous_thud, self.thud = self.thud, None
         age = now - self.pressed
         if age > .61:
             self.reset()
             return
         rms, rise = metrics[0], metrics[2]
-        if age < .14 or rms < .012 or rise < .005:
+        if age < .14 or rms < .012:
             return
         bins = metrics[3:67]
         bands = normalized([math.sqrt(sum(x*x for x in bins[a:b])) for a, b in self.BANDS])
         if not bands:
             return
-        # An empty swing can be louder than a hit, but arrives late and
-        # lacks the earlier midrange burst 180-250 ms before contact.
-        if age <= .34:
-            if bands[1] >= .74 and rms > self.peak:
+        # An empty swing can be louder than a hit. Only an early swing
+        # qualifies for the sharp impact path below.
+        if age <= .34 or (self.swing is None and age <= .44):
+            if bands[1] >= .70 and rise >= .003 and rms > self.peak:
                 self.swing, self.peak = now, rms
                 self.quiet_until = self.pressed + .61
             return
-        if (self.swing is None or not .13 <= now - self.swing <= .32
+        if self.swing is None:
+            return
+        gap = now - self.swing
+        # A hit without a wood drop has a sustained low note instead of
+        # a sharp crack. Require two adjacent 10 ms blocks, even on decay.
+        if (.40 <= age and .05 <= gap <= .36 and rms >= max(.03, self.peak * .8)
+                and math.hypot(*bands[3:]) < .15):
+            score = sum(x*y for x, y in zip(bands, self.THUD))
+            if score >= .94:
+                self.thud = now
+                if previous_thud is not None and 0 < now - previous_thud <= .025:
+                    return score
+        if (self.swing - self.pressed > .34 or not .13 <= gap <= .32
                 or rms < max(.025, self.peak * .8) or rise < (.62 if rms < .04 else .43) * rms):
             return
         score = sum(x*y for x, y in zip(bands, self.WOOD))

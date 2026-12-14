@@ -50,6 +50,21 @@ class ChopTests(unittest.TestCase):
         self.detect(2.22, SWING)
         self.assertIsNone(self.detect(2.45, WOOD))
 
+    def test_no_drop_requires_sustained_low_note_after_swing(self):
+        tone = transient(.047, 0., (.44, .89, .12, .05, .03))
+        self.press()
+        self.assertIsNone(self.detect(1.28, SWING))
+        self.assertIsNone(self.detect(1.51, tone))
+        self.assertEqual(self.detect(1.52, tone), "TreeChop")
+        self.assertIsNone(self.detect(1.53, tone))
+        self.detector.reset()
+        self.press()
+        self.assertIsNone(self.detect(1.39, MISS))
+        self.assertIsNone(self.detect(1.41, tone))
+        self.assertIsNone(self.detect(1.48, tone))
+        self.assertIsNone(self.detect(1.54, tone))
+        self.assertIsNone(self.detect(1.55, tone))
+
     def test_no_tool_miss_late_weak_or_wrong_sound(self):
         self.detect(.2, SWING)
         self.assertIsNone(self.detect(.45, WOOD))
