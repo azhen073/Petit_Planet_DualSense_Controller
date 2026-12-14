@@ -37,8 +37,10 @@ WM_NULL = 0x0000
 
 IDM_OPEN = 1                     # 右键菜单：打开工作台
 IDM_EXIT = 2                     # 右键菜单：退出
+IDM_HUD = 3                      # 右键菜单：游戏内按键提示 HUD 开关
 
 MF_STRING = 0x0000
+MF_CHECKED = 0x0008
 MF_SEPARATOR = 0x0800
 TPM_LEFTALIGN = 0x0000
 TPM_RIGHTBUTTON = 0x0002
@@ -183,9 +185,13 @@ class TrayIcon:
         user32=None,
         shell32=None,
         icon_path: str | Path | None = None,
+        on_toggle_hud: Callable[[], None] | None = None,
+        hud_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.on_open = on_open
         self.on_exit = on_exit
+        self.on_toggle_hud = on_toggle_hud
+        self.hud_enabled = hud_enabled
         self.tip = tip
         self._user32 = user32
         self._shell32 = shell32
@@ -354,6 +360,8 @@ class TrayIcon:
                 self._safe_callback(self.on_open)
             elif cmd == IDM_EXIT:
                 self._safe_callback(self.on_exit)
+            elif cmd == IDM_HUD:
+                self._safe_callback(self.on_toggle_hud)
             return 0
         if msg == TRAY_QUIT:
             user32.PostMessageW(hwnd, WM_DESTROY, 0, 0)
@@ -370,6 +378,16 @@ class TrayIcon:
             hmenu = user32.CreatePopupMenu()
             user32.AppendMenuW(hmenu, MF_STRING, IDM_OPEN, "打开工作台")
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+            if self.on_toggle_hud is not None:
+                enabled = False
+                if self.hud_enabled is not None:
+                    try:
+                        enabled = bool(self.hud_enabled())
+                    except Exception:
+                        enabled = False
+                flags = MF_STRING | (MF_CHECKED if enabled else 0)
+                user32.AppendMenuW(hmenu, flags, IDM_HUD, "游戏内按键提示 HUD")
+                user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(hmenu, MF_STRING, IDM_EXIT, "退出 PetitPad")
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))

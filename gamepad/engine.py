@@ -90,6 +90,10 @@ class EngineConfig:
     # 关掉此开关可恢复旧行为（手持工具时按 A 也会抛竿/使用工具）。
     suppress_click_while_tool: bool = True
     menu_navigation: bool = False
+    # 游戏内手柄按键提示 HUD：只在游戏窗口前台时把原生键盘按键帽覆盖成手柄提示。
+    hud_enabled: bool = True
+    # HUD 整体不透明度：100% 完全盖住原生提示；调低会半透明透出底下的原提示。
+    hud_opacity: float = 1.0
 
     def update(self, patch: dict) -> dict:
         # 所有数值项都走 _num：坏 config.json 或异常请求体里的非数字值只会保留
@@ -136,6 +140,10 @@ class EngineConfig:
             self.suppress_click_while_tool = bool(patch["suppress_click_while_tool"])
         if "menu_navigation" in patch:
             self.menu_navigation = patch["menu_navigation"] is True
+        if "hud_enabled" in patch:
+            self.hud_enabled = patch["hud_enabled"] is True
+        if "hud_opacity" in patch:
+            self.hud_opacity = round(_num(patch["hud_opacity"], self.hud_opacity, 0.50, 1.0), 2)
         return self.as_dict()
 
     def as_dict(self) -> dict:
@@ -154,6 +162,8 @@ class EngineConfig:
             "auto_alt_mouse_mode": self.auto_alt_mouse_mode,
             "suppress_click_while_tool": self.suppress_click_while_tool,
             "menu_navigation": self.menu_navigation,
+            "hud_enabled": self.hud_enabled,
+            "hud_opacity": self.hud_opacity,
         }
 
 

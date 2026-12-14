@@ -1,4 +1,5 @@
 altgraph==0.17.5
+numpy==2.4.6
 packaging==26.4
 pefile==2024.8.26
 pillow==13.0.0

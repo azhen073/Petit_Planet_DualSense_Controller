@@ -20,6 +20,7 @@ from .frame_input import (
 from .haptic_config import HapticStore
 from .haptic_runtime import HapticRuntime
 from .hid_native import DUALSENSE_PIDS, SONY_VID
+from .hud import hud_available
 from .model import Button, Kind, Reading
 from .menu_navigation import (
     AVAILABLE as MENU_NAV_AVAILABLE,
@@ -141,6 +142,8 @@ class Hub:
             # False，界面据此把「对话和背包导航」开关置灰并说明原因，避免用户
             # 勾了一个没有任何效果的开关。
             "menu_nav_available": MENU_NAV_AVAILABLE,
+            # 游戏内按键提示 HUD 是否可用（需要 Windows + Pillow + numpy）。
+            "hud_available": hud_available(),
             "game_running": False,
             "foreground": False,
             "game_title": "",

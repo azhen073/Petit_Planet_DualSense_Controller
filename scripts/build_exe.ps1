@@ -42,6 +42,10 @@ $pyiArgs = @(
     "--workpath", (Join-Path $BuildDir "pyinstaller"),
     "--specpath", $BuildDir
 )
+if ($Lite) {
+    # Lite build ships without Pillow / numpy: menu navigation and HUD stay disabled.
+    $pyiArgs += @("--exclude-module", "PIL", "--exclude-module", "numpy")
+}
 
 $UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js")
 foreach ($UiFile in $UiFiles) {

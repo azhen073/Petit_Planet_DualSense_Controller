@@ -420,6 +420,27 @@
           </label>
         </section>
 
+        <section class="insp-section" id="hudSection">
+          <div class="sec-head">
+            <span>游戏内按键提示 HUD</span>
+            <span>覆盖原生键帽</span>
+          </div>
+          <label class="check-row">
+            <span>游戏窗口在前台时覆盖原生键盘按键提示（自动显示）</span>
+            <input type="checkbox" id="cfgHudEnabled" checked>
+          </label>
+          <label class="tune-row">
+            <span class="tune-head"><span>HUD 不透明度（100% 完全盖住原生提示）</span><code id="cfgHudOpacityVal">100%</code></span>
+            <input type="range" id="cfgHudOpacity" min="0.50" max="1.00" step="0.05" value="1.00">
+          </label>
+          <p style="font-size:12px;color:var(--ink-3);margin:-2px 0 10px">
+            截屏识别游戏画面里的原生深色按键帽（Esc / E / Tab / C / Alt / Q / Enter / F / R / Z / Space / 1~4 / F2 / F3 / X / L / K / G）与鼠标按键图标，在同一位置画上当前手柄对应的按键提示：跟随改键（含建造模式与当前工具组）与 Xbox / DualSense / Switch 布局自动换算。未绑定手柄键的原生提示保持原样（如 F1）。只在游戏窗口前台显示，点击穿透、不抢焦点、不注入游戏，支持窗口化 / 无边框窗口。不透明度低于 100% 时底下的原提示会略微透出。
+          </p>
+          <p id="cfgHudHint" style="font-size:12px;color:#b45309;margin:-6px 0 10px;display:none">
+            ⚠️ 当前构建未包含 HUD 模块（需要 Pillow 与 numpy），此开关暂不生效。
+          </p>
+        </section>
+
         <section class="insp-section" id="wheelSection">
           <div class="sec-head">
             <span>滚轮诊断</span>

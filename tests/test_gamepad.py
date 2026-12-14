@@ -1915,6 +1915,7 @@ class StartupAndUiRobustnessTests(unittest.TestCase):
         try:
             with mock.patch.object(app_main, "_open_app_window"), \
                     mock.patch.object(app_main, "TrayIcon") as tray_cls, \
+                    mock.patch.object(app_main, "HudController") as hud_cls, \
                     mock.patch.object(app_main, "Daemon") as daemon_cls:
                 tray_cls.return_value.start.return_value = False
                 daemon_cls.return_value.run = lambda: started.append(True)
@@ -1922,6 +1923,8 @@ class StartupAndUiRobustnessTests(unittest.TestCase):
                 app_main.main()
             self.assertTrue(started, "端口被占用时守护进程必须照常启动")
             tray_cls.return_value.stop.assert_called_once()
+            hud_cls.return_value.start.assert_called_once()
+            hud_cls.return_value.stop.assert_called_once()
         finally:
             sys.argv = old_argv
             blocker.close()
@@ -1946,6 +1949,7 @@ class StartupAndUiRobustnessTests(unittest.TestCase):
         old_argv = sys.argv
         try:
             with mock.patch.object(app_main, "_open_app_window", side_effect=opened.append), \
+                    mock.patch.object(app_main, "HudController"), \
                     mock.patch.object(app_main, "Daemon") as daemon_cls:
                 daemon_cls.return_value.run = lambda: started.append(True)
                 sys.argv = ["gamepad", "--port", str(port)]

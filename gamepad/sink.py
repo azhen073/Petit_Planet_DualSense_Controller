@@ -408,6 +408,10 @@ def _matches_game(hwnd: int) -> bool:
     exe = _window_process_exe(hwnd)
     if _exe_matches_game(exe):
         return True
+    # 能读到明确的非游戏进程名时直接否决：PetitPad 工作台自己的窗口标题也含
+    # 「星布谷地」（浏览器应用窗口），只看标题会把工作台误判成游戏前台。
+    if exe:
+        return False
     title = _window_title(hwnd)
     return _title_matches_game(title)
 

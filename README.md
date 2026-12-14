@@ -3,7 +3,7 @@
 > **仓库**：`Petit_Planet_DualSense_Controller`  
 > 《星布谷地》（*Petit Planet*）多协议原生手柄适配工作台（Windows EXE + Android APK）：USB/蓝牙直连 DualSense（含触控板四向手势与分半鼠标双模）、Xbox/国产手柄与 Switch Pro，内置 30 项全键位与 `LB/L1` 组合键防误触录制。
 
-> **当前版本：v1.3.2（2026-12-11）** — 配置持久化与键位重构版：键位改到 `%LOCALAPPDATA%\PetitPad` 统一保存并兼容旧文件迁移；新增建造模式 17 项动作与三组工具切换；B 键短按场景按钮（星海回家 / 拜访星球离开 / 普通场景手机）、长按手机；A 键 F 交互优先，配肥 / 收获肥料不再被多余鼠标左键打断。详见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.5.0（2026-12-15）** — 游戏内按键提示 HUD 版：游戏窗口在前台时识别原生深色按键帽（含跳跃 / 餐食 / 收工具 / 工具栏数字角标）与鼠标按键图标，原地覆盖成同款式的当前手柄按键提示，跟随改键与手柄布局自动换算；工作台与托盘可开关、调不透明度。详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -18,6 +18,7 @@
 ## 核心特性
 
 - **Muse 风格纯白三栏工作台 + Steam 风格技术线稿**：统一渲染 DualSense、Xbox、Switch Pro 三套实时交互式线稿控制器，支持点击按键预览、摇杆死区圆环遥测、扳机进度条与震动测试。
+- **游戏内按键提示 HUD（Windows 完整版）**：游戏窗口在前台时截屏识别原生深色按键帽与鼠标按键图标，在同一位置用同款按键帽覆盖成当前手柄按键（跟随改键与 Xbox / DualSense / Switch 布局）；工作台与托盘可开关、调不透明度。
 - **多协议免驱动直连（免 Steam / 免 DS4Windows）**：
   - **Windows**：XInput 1.4 + 原生 HID（`hid.dll` / `setupapi.dll` 直接解析 USB / 蓝牙 DualSense `0x01` 完整与简化 / `0x31` 完整、DualShock 4 `0x01`/`0x11`、Switch Pro `0x30`/`0x3F` 报文，实时读取触控板与电量，并自动恢复蓝牙简化报告回落）+ WinMM 回退。
   - **Android**：系统原生 `InputDevice` / `KeyEvent` / `MotionEvent`（蓝牙与 OTG USB 手柄 + Android 12+ DualSense 触控板）+ 免 Root `AccessibilityService` 屏幕触控手势映射。
@@ -112,6 +113,8 @@
 
 **工具环与鼠标光标**：`LT` / `L2` 打开工具环（`Tab`）时，PetitPad **不会**自动按 `Alt`、也不会主动显现鼠标光标——光标显隐完全由游戏自身决定。需要在工具环里用鼠标选工具时，按 `RS` / `R3`（显示鼠标，按住 `Alt`）让游戏显现光标；松开即隐藏。若游戏打开工具环时自己弹出了光标，那是游戏行为，PetitPad 不干预。
 
+**游戏内按键提示 HUD（Windows 完整版，默认开启）**：游戏窗口在前台时，PetitPad 低频截屏识别画面里的原生深色按键帽（`Esc` / `E` / `Tab` / `C` / `Alt` / `Q` / `Enter` / `F` / `R` / `Z` / `Space` / `1` / `2` / `3` / `4` / `F2` / `F3` / `X` / `L` / `K` / `G`）和鼠标按键图标（按高亮象限区分左键 / 右键），在同一位置画一个略大一圈的同款深色圆角按键帽，把原来的键盘提示盖住、换成当前手柄对应的提示。映射跟随工作台改键（含建造模式覆盖层与当前工具组）与手柄布局自动换算：例如 Xbox 默认 `Esc→B`、`E→X`、`F→A`、`Space→A`、`Z→↓`、`R→View`、`Tab→LT`、`C→→`、`Alt→RS`、`Enter→LB+Y`、`X→LB+↑`、`K→Y`、种植 / 建造工具栏数字角标 `1/2/3→LB+X / LB+A / LB+B`（建造模式跟随当前工具组显示 `↑ / ↓ / →`，`4→LB+↑`）、建造模式 `R→X`、鼠标左键 `→RT`、鼠标右键 `→LB`，DualSense 自动换成 `○ / □ / L2 / R3 / △ / L1+△` 等；未绑定手柄键的原生提示保持原样（如 `F1`、普通模式下的 `4`）。场景道具 / 工具图标下方的小键帽与工具栏数字角标用紧凑覆盖帽（宽度最多放大到原生 1.6 倍，过长的组合键缩小字号），避免遮住相邻图标。覆盖层是独立的置顶、点击穿透、不抢焦点的透明窗口，不注入游戏、不改游戏文件，只在游戏窗口前台显示，支持窗口化 / 无边框窗口（独占全屏无法叠加）。在工作台「游戏内按键提示 HUD」里可开关与调节不透明度，右键托盘菜单也可开关；配置存入 `config.json`（`hud_enabled` / `hud_opacity`）。未内置字模的其它键盘提示保持原生样式；精简版（无 Pillow / numpy）不包含此功能。
+
 **震动功能已移除**：情境触觉反馈（跳跃、跑步、钓鱼、捕虫）与自适应扳机震动已从主循环停用，运行时不会发送任何震动或扳机效果。界面上的手动「震动测试」按钮是设备连通性诊断（初版即有），与自动反馈无关。
 
 ---
@@ -163,7 +166,7 @@
 
 ## 从源码运行与构建
 
-### 源码运行（Windows + Python 3.10+）
+### 源码运行（Windows + Python 3.11+）
 
 ```powershell
 # 推荐：管理员模式启动并自动打开工作台
@@ -174,13 +177,15 @@ python -m unittest discover -s tests
 python -m compileall -q gamepad tests
 ```
 
+源码运行「对话和背包导航」与「游戏内按键提示 HUD」需要 `requirements-build.txt` 中的 Pillow 与 numpy；缺少时对应开关会在工作台置灰并提示，不影响其它功能。
+
 ### 打包 Windows `.exe`（PyInstaller）
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
-# 精简版（没有截图菜单导航）
+# 精简版（没有截图菜单导航与游戏内按键提示 HUD）
 powershell -ExecutionPolicy Bypass -File scripts\build_clean.ps1
 ```
 
@@ -208,12 +213,14 @@ powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1
 │   ├── sink.py                  # Win32 SendInput 非阻塞键鼠送达（不读写游戏进程）
 │   ├── daemon.py                # 120 Hz 守护循环、热插拔与 F8 快捷键
 │   ├── ui.py                    # 仅监听 127.0.0.1 的本地状态与改键 API
+│   ├── hud.py                   # 游戏内按键提示 HUD：截屏识别原生按键帽、映射手柄标签、透明覆盖窗口
+│   ├── hud_templates.py         # HUD 内置原生按键帽字模（实机截图归一化后内嵌）
 │   └── __main__.py              # CLI 与独立 EXE 启动入口（单实例检测 + 无边框应用窗口）
 ├── ui/                          # Muse 风格纯白工作台与三套 Steam 线稿手柄预览图
 ├── android/                     # Android 原生工程（MainActivity、PadState、无障碍映射服务）
 ├── scripts/                     # 图标生成、Windows EXE 与 Android APK 一键打包脚本
 ├── assets/                      # 应用图标资产
-├── tests/                       # 单元测试（覆盖协议解析、组合键、触控板与本地 API）
+├── tests/                       # 单元测试（覆盖协议解析、组合键、触控板、本地 API 与 HUD 识别/绘制）
 ├── petitpad_entry.py            # PyInstaller 独立入口
 └── 启动PetitPad(管理员).bat      # Windows 源码一键管理员启动脚本
 ```
@@ -222,4 +229,4 @@ powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1
 
 ## 合规说明
 
-本项目仅通过 Windows 标准 HID / XInput / `SendInput` 与 Android 标准 `InputDevice` / `AccessibilityService.dispatchGesture` 工作，**不修改游戏客户端文件、不注入游戏进程、不绕过任何反作弊或系统权限保护**。
+本项目仅通过 Windows 标准 HID / XInput / `SendInput`、系统截屏（`ImageGrab`，用于菜单导航与按键提示 HUD 识别）与独立透明覆盖窗口，以及 Android 标准 `InputDevice` / `AccessibilityService.dispatchGesture` 工作，**不修改游戏客户端文件、不注入游戏进程、不绕过任何反作弊或系统权限保护**。

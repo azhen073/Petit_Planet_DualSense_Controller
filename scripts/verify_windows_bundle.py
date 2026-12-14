@@ -35,8 +35,14 @@ def main() -> None:
         parser.error(f"unexpected menu navigation flag for the {args.variant} bundle")
     if ("PIL.ImageGrab" in pyz.toc) != expected:
         parser.error(f"unexpected screenshot dependency for the {args.variant} bundle")
+    has_numpy = any(name == "numpy" or name.startswith("numpy.") for name in pyz.toc)
+    if has_numpy != expected:
+        parser.error(f"unexpected numpy dependency for the {args.variant} bundle")
 
-    print(f"[PetitPad] Verified {args.variant} bundle: menu_nav_available={str(expected).lower()}")
+    print(
+        f"[PetitPad] Verified {args.variant} bundle: "
+        f"menu_nav_available={str(expected).lower()}, hud_available={str(expected).lower()}"
+    )
 
 
 if __name__ == "__main__":

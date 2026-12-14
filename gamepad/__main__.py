@@ -17,6 +17,7 @@ from pathlib import Path
 from . import __version__
 from .daemon import Daemon, Hub
 from .engine import ConfigStore, EngineConfig
+from .hud import HudController
 from .sink import is_admin
 from .tray import TrayIcon, default_icon_path
 from .ui import build_fingerprint, serve
@@ -142,6 +143,8 @@ def main() -> None:
             "build_id": status["build_id"],
             "menu_nav_available": status["menu_nav_available"],
             "menu_navigation": config.menu_navigation and status["menu_nav_available"],
+            "hud_available": bool(status.get("hud_available")),
+            "hud_enabled": bool(config.hud_enabled) and bool(status.get("hud_available")),
         }
         with args.build_info.open("x", encoding="utf-8") as output:
             json.dump(info, output, ensure_ascii=False, indent=2)
@@ -198,19 +201,39 @@ def main() -> None:
         print(f"构建: {build_fingerprint()}")
         print("插上手柄即自动识别型号（支持 DualSense / Switch Pro / Xbox 与国产手柄）；F8 暂停 / 恢复，Ctrl+C 退出。")
 
-    # 系统托盘：左键打开工作台，右键菜单「退出 PetitPad」直接结束守护进程。
+    # 游戏内手柄按键提示 HUD：只在游戏窗口前台时把原生键盘按键帽覆盖成手柄
+    # 提示。依赖缺失（精简构建 / 非 Windows）时 start() 静默返回 False，不影响映射。
+    hud = HudController(hub)
+    hud.start()
+
+    def _toggle_hud() -> None:
+        snap = hub.snapshot()
+        current = bool((snap.get("config") or {}).get("hud_enabled", True))
+        try:
+            hub.update_config({"hud_enabled": not current})
+        except Exception:
+            pass
+
+    def _hud_enabled() -> bool:
+        snap = hub.snapshot()
+        return bool((snap.get("config") or {}).get("hud_enabled", True))
+
+    # 系统托盘：左键打开工作台，右键菜单可开关 HUD、「退出 PetitPad」直接结束守护进程。
     # 解决「关掉浏览器窗口后台仍在」的问题。托盘不可用（非 Windows / DLL 异常）
     # 时静默降级，不影响手柄映射。
     tray = TrayIcon(
         on_open=lambda: _open_app_window(url),
         on_exit=hub.request_shutdown,
         icon_path=default_icon_path(),
+        on_toggle_hud=_toggle_hud,
+        hud_enabled=_hud_enabled,
     )
     tray.start()
 
     try:
         Daemon(hub, fps=args.fps).run()
     finally:
+        hud.stop()
         tray.stop()
         if server is not None:
             server.shutdown()

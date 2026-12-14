@@ -436,10 +436,13 @@ let config = {
   trigger_threshold: 0.35, trigger_release: 0.20, trigger_min_hold: 0.08, look_sensitivity: 1.0,
   touchpad_sensitivity: 1.0,
   invert_y: false, nintendo_confirm_east: false, target_any_window: false, auto_alt_mouse_mode: true,
-  suppress_click_while_tool: true, menu_navigation: false
+  suppress_click_while_tool: true, menu_navigation: false,
+  hud_enabled: true, hud_opacity: 1.0
 };
 // 截屏识别模块是否随包提供：由后端 menu_nav_available 下发，空壳构建为 false。
 let menuNavAvailable = true;
+// 游戏内按键提示 HUD 是否随包提供：由后端 hud_available 下发（需要 Pillow 与 numpy）。
+let hudAvailable = true;
 
 // 按键录制器状态
 const capture = {
@@ -995,6 +998,24 @@ function syncConfigUI(cfg){
   const menuNavHint = document.getElementById("cfgMenuNavHint");
   if(menuNavHint) menuNavHint.style.display = menuNavAvailable ? "none" : "block";
   document.getElementById("cfgAnyWin").checked = !!config.target_any_window;
+  const hudSection = document.getElementById("hudSection");
+  if(hudSection){
+    hudSection.style.display = workbenchApi.isAndroid ? "none" : "";
+    const hudEnabled = document.getElementById("cfgHudEnabled");
+    const hudOpacity = document.getElementById("cfgHudOpacity");
+    const hudOpacityVal = document.getElementById("cfgHudOpacityVal");
+    const hudHint = document.getElementById("cfgHudHint");
+    if(hudEnabled){
+      hudEnabled.checked = hudAvailable && config.hud_enabled !== false;
+      hudEnabled.disabled = !hudAvailable;
+    }
+    if(hudOpacity){
+      if(document.activeElement !== hudOpacity) hudOpacity.value = config.hud_opacity ?? 1;
+      hudOpacity.disabled = !hudAvailable;
+    }
+    if(hudOpacityVal) hudOpacityVal.textContent = Math.round(Number(config.hud_opacity ?? 1) * 100) + "%";
+    if(hudHint) hudHint.style.display = hudAvailable ? "none" : "block";
+  }
   const dzLPct = Math.max(14, Math.round(config.deadzone_left * 68)) + "%";
   const dzRPct = Math.max(14, Math.round(config.deadzone_right * 68)) + "%";
   document.getElementById("dzCircleL").style.width = dzLPct;
@@ -1079,6 +1100,7 @@ function applyState(state){
   reading = state.reading || reading;
   enabled = state.enabled !== false;
   if(typeof state.menu_nav_available === "boolean") menuNavAvailable = state.menu_nav_available;
+  if(typeof state.hud_available === "boolean") hudAvailable = state.hud_available;
   if(state.config) syncConfigUI(state.config);
   if(Array.isArray(state.actions) && state.actions.length) actionsCatalog = state.actions;
 
@@ -1559,6 +1581,10 @@ function bindConfigInputs(){
   document.getElementById("cfgSuppressClick").onchange = e => push({suppress_click_while_tool: e.target.checked});
   document.getElementById("cfgMenuNavigation").onchange = e => push({menu_navigation: e.target.checked});
   document.getElementById("cfgAnyWin").onchange = e => push({target_any_window: e.target.checked});
+  const hudEnabled = document.getElementById("cfgHudEnabled");
+  if(hudEnabled) hudEnabled.onchange = e => push({hud_enabled: e.target.checked});
+  const hudOpacity = document.getElementById("cfgHudOpacity");
+  if(hudOpacity) hudOpacity.oninput = e => push({hud_opacity: parseFloat(e.target.value)});
 }
 bindConfigInputs();
 
