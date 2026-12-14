@@ -150,7 +150,7 @@
   }
 
   function triggers(){
-    return `<section>${control("triggers", "启用自适应扳机")}<p>阻力上限 4 档。测试持续 2 秒，可随时立即复位。</p></section>
+    return `<section>${control("triggers", "启用自适应扳机")}<p>阻力上限 4 档。R2 振动第 4 档在砍树时会加重前 200 毫秒。请在「波形与情境」试听砍树。单侧测试持续 2 秒，可随时复位。</p></section>
       <div class="fb-pair">${["l2", "r2"].map(id => {
         const c = (key, title, opts) => control(id + "." + key, title, opts);
         return `<section>
@@ -273,7 +273,7 @@
     if(page === 0){
       $("#fb-device").textContent = s.format || "请使用 USB 数据线连接 DualSense。";
       $("#fb-mode").textContent = ({
-        audio: "跟随游戏声音。提高步伐阈值可减少误触，设为 0 恢复宽频冲击。",
+        audio: "跟随游戏声音。使用工具时会识别砍树声，按住 R2 至命中可感受扳机振动。步伐阈值设为 0 恢复宽频冲击。",
         event: "仅播放匹配的情境素材。",
         mixed: "降低背景强度，优先播放匹配的情境素材。"
       })[cfg.mode];

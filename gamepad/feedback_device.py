@@ -10,7 +10,7 @@ from .haptics import build_trigger_off, build_usb_report
 OFF = build_trigger_off()
 
 
-def trigger_block(spec, scale=1.0):
+def trigger_block(spec, scale=1.0, *, impact=False):
     mode = spec["mode"]
     if mode == "off" or scale <= 0 or not spec["force"]:
         return OFF
@@ -20,13 +20,18 @@ def trigger_block(spec, scale=1.0):
     if not 0 <= start <= end <= 9 or not 1 <= spec["frequency"] <= 100:
         raise ValueError("扳机参数超出范围")
     mask = levels = 0
+    # Only the short, explicitly selected top vibration preset may use
+    # the full three-bit amplitude range. Resistance stays capped at four.
+    boost = impact and mode == "vibration" and spec["force"] == 4
+    limit = 8 if boost else 4
+    strength = 8 if boost else spec["force"]
     for i in range(start, end + 1):
         ratio = (i - start + 1) / (end - start + 1)
         if mode == "segmented":
             ratio = .5 if ratio <= .5 else 1
         elif mode != "ramp":
             ratio = 1
-        level = max(1, min(4, round(spec["force"] * scale * ratio)))
+        level = max(1, min(limit, round(strength * scale * ratio)))
         mask |= 1 << i
         levels |= (level - 1) << (3 * i)
     block = bytearray(11)

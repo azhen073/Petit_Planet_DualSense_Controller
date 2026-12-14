@@ -74,7 +74,7 @@ class Mixer:
             self.voices.remove(weak)
         if not manual:
             self.cooldown[key] = now + effect["cooldown"] / 1000
-            self.duck = now + max(.12, effect["ms"] / 1000)
+            self.duck = max(self.duck, now + max(.12, effect["ms"] / 1000))
         left, right = effect["left"], effect["right"]
         if key == "Footstep":
             if self.alternate:
@@ -123,12 +123,19 @@ class Mixer:
                         force = trigger["gain"] * min(1, cfg["gain"] * 2)
                         if spec["mode"] == "dynamic":
                             force *= .25 + .75 * abs(math.sin(math.pi * voice.position / (48 * p[2])))
-                        blocks[side] = trigger_block(spec, force)
+                        impact = effect["id"] == "TreeChop" and side == "r2" and spec["mode"] == "vibration"
+                        if impact and (voice.position >= 300 * 48 or now - voice.started >= .3):
+                            blocks[side] = OFF
+                        else:
+                            boost = impact and voice.position < 200 * 48 and now - voice.started < .2
+                            blocks[side] = trigger_block(spec, force, impact=boost)
             voice.position += 480
         bg = cfg["tracks"]["Environment"]
         bed = bg["gain"] if live and bg["enabled"] and cfg["mode"] != "event" else 0
-        if cfg["mode"] == "mixed":
-            bed *= .08 if now < self.duck else .32
+        if now < self.duck:
+            bed *= .08
+        elif cfg["mode"] == "mixed":
+            bed *= .32
         if s:
             s.lib.pp_mix(s.block, s.background, cfg["gain"], bed, s.peak)
             left, right = s.peak

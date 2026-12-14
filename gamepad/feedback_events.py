@@ -1,4 +1,4 @@
-"""Local, user-labelled transient templates. No guessed game outcomes."""
+"""Context-gated sound recognition and local, user-labelled transient templates."""
 from collections import deque
 import io
 import json
@@ -23,18 +23,70 @@ def normalized(bins):
     return [x / length for x in bins] if length > .0001 else []
 
 
+class TreeChop:
+    """One swing followed by a separate wood transient, timed from tool down."""
+
+    # Normalized band magnitudes from confirmed hits (512 points at 48 kHz).
+    # Pool nearby bins to tolerate changes in alignment of the 10 ms blocks.
+    BANDS = ((0, 3), (3, 9), (9, 16), (16, 32), (32, 64))
+    WOOD = normalized((.33, .57, .62, .32, .21))
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self, pressed=None):
+        self.pressed = pressed
+        self.swing = None
+        self.peak = 0
+        self.quiet_until = 0
+
+    def match(self, now, metrics):
+        if self.pressed is None:
+            return
+        age = now - self.pressed
+        if age > .61:
+            self.reset()
+            return
+        rms, rise = metrics[0], metrics[2]
+        if age < .14 or rms < .012 or rise < .005:
+            return
+        bins = metrics[3:67]
+        bands = normalized([math.sqrt(sum(x*x for x in bins[a:b])) for a, b in self.BANDS])
+        if not bands:
+            return
+        # An empty swing can be louder than a hit, but arrives late and
+        # lacks the earlier midrange burst 180-250 ms before contact.
+        if age <= .34:
+            if bands[1] >= .74 and rms > self.peak:
+                self.swing, self.peak = now, rms
+                self.quiet_until = self.pressed + .61
+            return
+        if (self.swing is None or not .13 <= now - self.swing <= .32
+                or rms < max(.025, self.peak * .8) or rise < (.62 if rms < .04 else .43) * rms):
+            return
+        score = sum(x*y for x, y in zip(bands, self.WOOD))
+        if bands[2] >= .35:
+            return score
+
+
 class Detector:
     def __init__(self):
         self.log = deque(maxlen=128)
+        self.chop = TreeChop()
         self.reset()
 
     def reset(self):
+        self.chop.reset()
         self.until = {}
         self.previous = frozenset()
         self.next = 0
         self.gait = 0
 
     def context(self, now, actions, moving, building, menu):
+        if menu or building:
+            self.chop.reset()
+        elif "use_tool" in actions and "use_tool" not in self.previous:
+            self.chop.reset(now)
         for action in actions - self.previous:
             self.until[action] = now + (.95 if action == "vault" else .4)
         self.previous = actions
@@ -49,6 +101,29 @@ class Detector:
             if active:
                 self.until[key] = now + .18
 
+    def detect(self, now, metrics, templates, mode, chop_enabled):
+        if chop_enabled:
+            score = self.chop.match(now, metrics)
+            if score is not None and now >= self.next:
+                vector = normalized(metrics[3:67])
+                rival = 0
+                for label, positive, sample in templates:
+                    similarity = sum(a*b for a, b in zip(vector, sample))
+                    if positive and label == "TreeChop":
+                        score = max(score, similarity)
+                    elif not positive or "use_tool" in CONTEXT[label]:
+                        rival = max(rival, similarity)
+                accepted = score >= .94 and score - rival > .07
+                self.log.append(dict(time=time.time(), event="TreeChop" if accepted else "Unknown",
+                                     candidate="TreeChop", confidence=round(score, 4), rival=round(rival, 4)))
+                if accepted:
+                    self.chop.pressed = None
+                    self.next = now + .4
+                    return "TreeChop"
+                return
+        if mode != "audio":
+            return self.match(now, metrics, templates)
+
     def match(self, now, metrics, templates):
         if not templates or metrics[2] < .012 or metrics[0] < .018 or now < self.next:
             return
@@ -61,7 +136,7 @@ class Detector:
             score = sum(a*b for a, b in zip(vector, sample))
             if not positive:
                 negative = max(negative, score)
-            elif any(self.until.get(key, 0) >= now for key in CONTEXT[label]):
+            elif label != "TreeChop" and any(self.until.get(key, 0) >= now for key in CONTEXT[label]):
                 scores[label] = max(score, scores.get(label, 0))
         ranking = sorted(scores.items(), key=lambda x: -x[1])
         if not ranking:

@@ -38,7 +38,7 @@ def defaults():
     return dict(version=1, enabled=False, gain=.48, mode="audio", pause=True, triggers=False,
                 tracks={name: dict(enabled=True, gain=.8, priority=50) for name in TRACKS},
                 dsp=dict(highPass=32, lowPass=210, gate=.00065, threshold=.1, boost=4, background=.022, stepGate=150),
-                l2=trigger, r2=dict(trigger), effects=effects)
+                l2=trigger, r2=dict(mode="vibration", force=3, start=1, end=9, frequency=35), effects=effects)
 
 
 def merge(cfg, patch):

@@ -235,6 +235,7 @@ class FeedbackService:
             self.recording = None
             audio.stop_capture()
             self.mixer.signal.clear()
+            self.detector.reset()
             return
         signal = self.mixer.signal
         gait = self.detector.gait
@@ -258,17 +259,18 @@ class FeedbackService:
             if len(frames) >= 384000:
                 self.clip = self.recording
                 self.recording = None
-        if cfg["mode"] != "audio":
-            event = self.detector.match(now, metrics, self.dataset.templates)
-            if event:
-                self.mixer.play(cfg, cfg["effects"][event], now, self.store.samples)
-                cb = self.on_game_event
-                if cb is not None:
-                    try:
-                        conf = self.detector.log[-1]["confidence"] if self.detector.log else 1.0
-                        cb(event, conf)
-                    except Exception:
-                        pass
+        chop = cfg["effects"]["TreeChop"]
+        enabled = chop["enabled"] and cfg["tracks"][chop["track"]]["enabled"]
+        event = self.detector.detect(now, metrics, self.dataset.templates, cfg["mode"], enabled)
+        if enabled and now < self.detector.chop.quiet_until:
+            self.mixer.duck = max(self.mixer.duck, self.detector.chop.quiet_until)
+        if event:
+            self.mixer.play(cfg, cfg["effects"][event], now, self.store.samples)
+            if self.on_game_event is not None:
+                try:
+                    self.on_game_event(event, self.detector.log[-1]["confidence"])
+                except Exception:
+                    pass
 
     def _manual(self, now, cfg):
         while self.commands:
