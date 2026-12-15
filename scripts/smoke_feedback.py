@@ -40,13 +40,23 @@ def main():
                     time.sleep(.2)
             else:
                 raise TimeoutError("Feedback server did not start")
-            assert not info["config"]["enabled"] and len(info["config"]["effects"]) == 15
+            config = info["config"]
+            assert not config["enabled"] and config["grips"] and config["jump"]
+            assert {"Footstep", "Landing", "TreeChop", "FishingBite", "FishingPull"} <= config["effects"].keys()
+            assert set(config["outputs"]) == {"left", "right", "l2", "r2"}
             for page in ("", "feedback.js", "feedback.css"):
                 assert b"feedback" in call(page)
             assert call("api/feedback/save", {"config": {"gain": .27}})["ok"]
             assert call("api/feedback")["config"]["gain"] == .27
             wave = call("api/feedback/wave", {"id": "TreeChop"})
             assert max(wave["left"]) > 0 and max(wave["right"]) > 0
+            changes = {"outputs": {"left": {"enabled": False}, "right": {"gain": .5}},
+                       "jump": False, "effects": {"Footstep": {"enabled": False}}}
+            assert call("api/feedback/save", {"config": changes})["ok"]
+            saved = call("api/feedback")["config"]
+            assert not saved["jump"] and not saved["effects"]["Footstep"]["enabled"]
+            trimmed = call("api/feedback/wave", {"id": "TreeChop"})
+            assert not any(trimmed["left"]) and max(trimmed["right"]) == max(wave["right"]) * .5
             time.sleep(2)
             state = call("api/feedback/state")
             print({key: state.get(key) for key in ("usb", "format", "pid", "output", "errors", "running")})

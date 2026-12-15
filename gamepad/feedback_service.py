@@ -5,7 +5,7 @@ import threading
 import time
 
 from .feedback_audio import Audio
-from .feedback_config import Presets
+from .feedback_config import Presets, action_gain, output_gain
 from .feedback_device import Writer, Output
 from .feedback_events import Dataset, Detector
 from .feedback_mixer import Mixer, Signal
@@ -119,9 +119,12 @@ class FeedbackService:
                 raise ValueError("请连接 USB DualSense 并启用手柄映射")
             if op == "preview" and data.get("id") not in cfg["effects"]:
                 raise ValueError("请选择触觉素材")
-            if op in ("l2", "r2") and (not cfg["triggers"] or not cfg["tracks"]["Trigger"]["enabled"]
-                                       or cfg[op]["mode"] == "off"):
-                raise ValueError("请先启用扳机和对应预设")
+            if op in ("l2", "r2") and not (cfg["gain"] and output_gain(cfg, op)):
+                raise ValueError("请先启用对应扳机和预设，确认强度大于 0")
+            if op in ("ch3", "ch4", "rumble"):
+                sides = {"ch3": ("left",), "ch4": ("right",), "rumble": ("left", "right")}
+                if not cfg["gain"] or not any(output_gain(cfg, side) for side in sides[op]):
+                    raise ValueError("请先启用对应握把，确认强度大于 0")
             if op == "record":
                 if not cfg["enabled"] or not self.latest[2]:
                     raise ValueError("需先启用反馈并启动星布谷地")
@@ -259,13 +262,23 @@ class FeedbackService:
             if len(frames) >= 384000:
                 self.clip = self.recording
                 self.recording = None
-        chop = cfg["effects"]["TreeChop"]
-        enabled = chop["enabled"] and cfg["tracks"][chop["track"]]["enabled"]
-        event = self.detector.detect(now, metrics, self.dataset.templates, cfg["mode"], enabled)
-        if enabled and now < self.detector.chop.quiet_until:
-            self.mixer.duck = max(self.mixer.duck, self.detector.chop.quiet_until)
+        # Recognition must continue for muted actions. Otherwise the raw
+        # audio can leak through and a muted bite loses its reel response.
+        effects = cfg["effects"]
+        detector, mixer = self.detector, self.mixer
+        event = detector.detect(now, metrics, self.dataset.templates, cfg["mode"], True)
+        for key, tool in (("TreeChop", detector.chop),):
+            if now < tool.quiet_until:
+                if action_gain(cfg, effects[key]):
+                    mixer.duck = max(mixer.duck, tool.quiet_until)
+                else:
+                    mixer.quiet_until = max(mixer.quiet_until, tool.quiet_until)
         if event:
-            self.mixer.play(cfg, cfg["effects"][event], now, self.store.samples)
+            effect = effects[event]
+            if not action_gain(cfg, effect):
+                mixer.quiet_until = max(mixer.quiet_until, now + min(.55, max(.16, effect["ms"] / 1000)))
+            else:
+                mixer.play(cfg, effect, now, self.store.samples)
             if self.on_game_event is not None:
                 try:
                     self.on_game_event(event, self.detector.log[-1]["confidence"])
@@ -287,7 +300,7 @@ class FeedbackService:
                 ms = int(max(50, min(3000, float(data.get("duration", .4)) * 1000)))
                 effect = dict(effect, id="test-" + op, wave="sine", wav="", hz=100, ms=ms,
                               left=strength, right=strength, attack=5, sustain=1, release=15,
-                              trigger="none", repeats=1)
+                              trigger="none", repeats=1, gain=1.)
                 if op in ("ch3", "ch4"):
                     self.mixer.clear()
                     self.unverified = op
@@ -373,7 +386,8 @@ class FeedbackService:
             self.mixer.clear()
             self.unverified = ""
         out = self.mixer.render(cfg, now, self.hd, live and not self.unverified,
-                                pulling=self.detector.fishing.phase == "pull")
+                                pulling=self.detector.fishing.phase == "pull",
+                                moving=now <= self.detector.until.get("moving", 0))
         if self.epoch != key[-1] or self.inhibit:
             self.writer.set()
         elif live or self.mixer.voices or self.hd:

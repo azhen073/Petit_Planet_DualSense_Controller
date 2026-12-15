@@ -18,10 +18,11 @@
 
   const $ = q => panel.querySelector(q);
   const all = q => [...panel.querySelectorAll(q)];
-  const pages = ["设备与反馈", "波形与情境", "自适应扳机", "采音与调试"];
+  const pages = ["设备与反馈", "波形与情境", "自适应扳机", "采音与调试", "震动控制"];
+  const pageOrder = [4, 0, 1, 2, 3];
   const tracks = {Movement:"移动", Interaction:"交互", Impact:"冲击", Environment:"环境", Interface:"界面", Trigger:"扳机"};
   const groups = {movement:"移动与脚步", collection:"采集与工具", farming:"种植与浇水", building:"建造与拆除", fishing:"钓鱼", impact:"碰撞与落地", interface:"界面交互", environment:"环境触觉"};
-  let cfg, state, samples, timer, page = 0, selection = "TreeChop", dirty = false, busy = false, waveSeq = 0;
+  let cfg, state, samples, timer, page = 4, selection = "TreeChop", dirty = false, busy = false, waveSeq = 0;
 
   const api = async (op, body = {}) => {
     const data = await workbenchApi.post("/api/feedback/" + op, body);
@@ -34,9 +35,9 @@
     el.textContent = s;
     el.classList.toggle("is-error", isError);
   }
-  function control(path, title, options){
+  function control(path, title, options, aria = ""){
     const value = path.split(".").reduce((a, b) => a[b], cfg);
-    const attr = `data-bind="${path}"`;
+    const attr = `data-bind="${path}"` + (aria ? ` aria-label="${aria}"` : "");
     let input;
     if(typeof value === "boolean"){
       input = `<input type="checkbox" ${attr} ${value ? "checked" : ""}>`;
@@ -53,6 +54,99 @@
   const pct = [0, 1, .01];
   const action = (op, text, cls = "") => `<button type="button" class="${cls}" data-op="${op}">${text}</button>`;
   const scope = (id, label) => `<div class="fb-display"><div class="fb-legend"><b>左握把</b><b>右握把</b><span>${label}</span></div><canvas id="${id}" aria-label="${label}"></canvas></div>`;
+
+  const routes = {none:"关闭", l2:"L2", r2:"R2", both:"双侧"};
+  const mainActions = {
+    Footstep:"走路与奔跑", JumpTakeoff:"起跳与翻越", Landing:"落地",
+    TreeChop:"砍树", MiningHit:"采矿", FishingBite:"鱼上钩", FishingPull:"收线"
+  };
+
+  function controls(){
+    const row = (id, name) => {
+      const base = "effects." + id;
+      const jump = id === "JumpTakeoff" || id === "Landing";
+      return `<div class="fb-action-line" data-effect="${id}"${jump ? " data-jump" : ""}>
+        ${control(base + ".enabled", name)}
+        ${control(base + ".gain", "", pct, name + "强度")}
+        ${id === "Footstep" && cfg.mode !== "event"
+            ? '<span class="fb-no-route">跟随音频</span>'
+            : control(base + ".trigger", "", routes, name + "关联扳机")}
+        <button type="button" data-edit="${id}" aria-label="编辑${name}波形">编辑</button>
+      </div>`;
+    };
+    const channel = (id, name) => `<div class="fb-channel" data-channel="${id}">
+      ${control("outputs." + id + ".enabled", name)}
+      ${control("outputs." + id + ".gain", "", pct, name + "强度")}
+    </div>`;
+    return `<div class="fb-grid fb-controls">
+      <section class="fb-actions-panel">
+        <h2>动作震动</h2>
+        <div class="fb-action-line fb-column-names" aria-hidden="true"><span>动作</span><span>强度</span><span>关联扳机</span><span>波形</span></div>
+        ${row("Footstep", mainActions.Footstep)}
+        <div class="fb-jump">${control("jump", "跳跃总开关")}<span>同时控制起跳和落地</span></div>
+        ${Object.entries(mainActions).slice(1).filter(([id]) => cfg.effects[id]).map(([id, name]) => row(id, name)).join("")}
+        <details class="fb-other">
+          <summary>其他动作与环境音效</summary>
+          <p>这些动作需要在事件或混合模式下匹配已标注的声音样本。</p>
+          ${Object.values(cfg.effects).filter(e => !(e.id in mainActions)).map(e => row(e.id, e.name)).join("")}
+        </details>
+        <p>关闭动作会同时停用对应的握把和扳机反馈。只想保留握把时，将关联扳机设为「关闭」。</p>
+      </section>
+      <div class="fb-col">
+        <section>
+          <h2>全局设置</h2>
+          ${control("enabled", "自动触觉反馈")}
+          ${control("gain", "全局强度", pct)}
+          <p id="fb-quick-hint"></p>
+        </section>
+        <section>
+          <div class="fb-control-head">${control("grips", "握把震动")}</div>
+          ${channel("left", "左握把")}${channel("right", "右握把")}
+          <div class="fb-row">${action("rumble", "测试握把")}${action("cut", "停止测试")}</div>
+        </section>
+        <section>
+          <div class="fb-control-head">${control("triggers", "自适应扳机")}</div>
+          ${channel("l2", "左扳机 L2")}${channel("r2", "右扳机 R2")}
+          <div class="fb-row">${action("l2", "测试 L2")}${action("r2", "测试 R2")}${action("cut", "立即复位")}</div>
+          <p>在「自适应扳机」页调节阻力、振动频率和行程。测试会先保存设置。</p>
+        </section>
+      </div>
+    </div>`;
+  }
+
+  function syncControls(){
+    const muted = [];
+    const active = {};
+    all("[data-channel]").forEach(line => {
+      const id = line.dataset.channel;
+      const trigger = id === "l2" || id === "r2";
+      const on = trigger ? cfg.triggers : cfg.grips;
+      const side = cfg.outputs[id];
+      line.querySelector('[type="checkbox"]').disabled = !on;
+      line.querySelector('[type="range"]').disabled = !on || !side.enabled;
+      line.classList.toggle("is-muted", !on || !side.enabled);
+      active[id] = on && side.enabled && side.gain && cfg.gain;
+      if(trigger && (cfg[id].mode === "off" || !cfg[id].force || !cfg.tracks.Trigger.enabled || !cfg.tracks.Trigger.gain)){
+        if(active[id]) muted.push(id.toUpperCase());
+        active[id] = false;
+      }
+    });
+    all("[data-effect]").forEach(line => {
+      const effect = cfg.effects[line.dataset.effect];
+      const blocked = line.hasAttribute("data-jump") && !cfg.jump;
+      const track = cfg.tracks[effect.track];
+      const silent = !track.enabled || !track.gain;
+      if(silent && effect.enabled && !muted.includes(tracks[effect.track])) muted.push(tracks[effect.track]);
+      line.querySelector('[type="checkbox"]').disabled = blocked;
+      line.querySelectorAll("select, [type=range]").forEach(el => el.disabled = blocked || !effect.enabled);
+      line.classList.toggle("is-muted", blocked || !effect.enabled || silent);
+    });
+    $('[data-op="rumble"]').disabled = !active.left && !active.right;
+    for(const id of ["l2","r2"]) $(`[data-op="${id}"]`).disabled = !active[id];
+    $("#fb-quick-hint").textContent = !cfg.enabled ? "自动反馈已关闭，仍可手动测试。" :
+      muted.length ? "请检查已静音的分轨或预设（" + muted.join("、") + "）。" :
+      "调整后点「保存设置」生效。关闭开关会保留原来的强度。";
+  }
 
   function home(){
     const c = control;
@@ -85,7 +179,7 @@
         <section>
           <h2>游戏音频与步伐检测</h2>
           <div id="fb-device" class="fb-info"></div>
-          ${c("dsp.stepGate", "步伐阈值（0 关闭）", [0, 500])}
+          ${c("dsp.stepGate", "步伐阈值（0 为宽频）", [0, 500])}
           <details class="fold-note">
             <summary>展开滤波与动态高级参数</summary>
             <div class="fb-fold-inner">
@@ -114,7 +208,7 @@
         <section>
           <h2>${groups[e.group]} · ${e.name}</h2>
           ${scope("fb-wave", "已保存波形 · " + e.ms + " ms")}
-          <p>保存后刷新波形；手动试听使用当前全局强度。</p>
+          <p>手动试听可预览已关闭的动作，仍遵守握把和扳机输出开关。</p>
           <div class="fb-row">${action("preview", "保存并试听", "primary")}${action("cut", "停止试听")}</div>
         </section>
         <section>
@@ -131,6 +225,7 @@
           <h2>素材参数</h2>
           ${picker()}
           ${c("enabled", "事件启用")}
+          ${c("gain", "动作强度", pct)}
           ${c("wave", "波形", {sine:"正弦", pulse:"脉冲", noise:"带限噪声", sweep:"扫频", wav:"WAV 素材"})}
           ${c("hz", "频率 (Hz)", [25, 320])}${c("endHz", "扫频终点 (Hz)", [25, 320])}
           ${c("ms", "时长 (ms)", [30, 3000])}${c("repeats", "脉冲段数", [1, 8])}
@@ -236,12 +331,13 @@
 
   function syncNavSlider(){
     const slider = $("#fb-nav-slider");
-    if(slider) slider.style.transform = `translateX(${page * 100}%)`;
-    all("nav button").forEach((el, i) => el.setAttribute("aria-pressed", String(i === page)));
+    if(slider) slider.style.transform = `translateX(${pageOrder.indexOf(page) * 100}%)`;
+    all("nav button").forEach(el => el.setAttribute("aria-pressed", String(Number(el.dataset.page) === page)));
   }
 
   function render(){
-    $("#fb-body").innerHTML = [home, edit, triggers, debug][page]();
+    $("#fb-body").innerHTML = [home, edit, triggers, debug, controls][page]();
+    if(page === 4) syncControls();
     syncNavSlider();
     all(".fb-track input").forEach(el => {
       const [, id, k] = el.dataset.bind.split(".");
@@ -347,7 +443,7 @@
       <div id="fb-status">正在检测设备…</div>
       <nav class="fb-nav-bar" aria-label="触觉设置">
         <span class="fb-nav-slider" id="fb-nav-slider" aria-hidden="true"></span>
-        ${pages.map((x, i) => `<button type="button" data-page="${i}">${x}</button>`).join("")}
+        ${pageOrder.map(i => `<button type="button" data-page="${i}">${pages[i]}</button>`).join("")}
       </nav>
     </header><div id="fb-message" role="status"></div><div id="fb-body"></div></div>`;
     syncNavSlider();
@@ -380,6 +476,7 @@
       obj[k] = el.valueAsNumber;
     }
     if(el.type === "range") el.nextElementSibling.value = Math.round(obj[k] * 100) + "%";
+    if(page === 4) syncControls();
     dirty = true;
     note("修改尚未保存");
     live();
@@ -432,8 +529,9 @@
       return;
     }
     if(!cfg || busy) return;
-    if(target !== undefined){
-      page = Number(target);
+    if(target !== undefined || el.dataset.edit){
+      if(el.dataset.edit) selection = el.dataset.edit;
+      page = el.dataset.edit ? 1 : Number(target);
       panel.scrollTop = 0;
       render();
       return;
@@ -478,7 +576,7 @@
   const fbParams = new URLSearchParams(location.search);
   if(fbParams.get("view") === "feedback"){
     const p = Number(fbParams.get("page"));
-    if(Number.isInteger(p) && p >= 0 && p < pages.length) page = p;
+    if(fbParams.has("page") && Number.isInteger(p) && p >= 0 && p < pages.length) page = p;
     button.click();
   }
 })();

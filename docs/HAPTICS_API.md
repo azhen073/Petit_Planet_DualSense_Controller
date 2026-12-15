@@ -18,6 +18,18 @@
 |POST /api/feedback/label|event 为素材 ID，positive 为布尔值|
 |POST /api/feedback/remove、export|前者按 key 删除本地标注，后者写入本机 ZIP 并返回 path|
 
+## 震动控制字段
+
+版本 1 继续使用部分更新。布尔值 `grips`、`triggers` 和 `jump` 分别控制握把、扳机和跳跃两阶段。覆盖总开关时保留子项。`outputs` 的 `left`、`right`、`l2`、`r2` 各有布尔值 `enabled` 和 0–1 的 `gain`。每个 `effects` 项新增 0–1 的 `gain`。缺省的通道均开启，新增增益均为 1。自动反馈和扳机仍默认关闭。
+
+关闭脚步与跳跃、将 R2 调到 60% 的请求体如下。
+
+```json
+{"config":{"jump":false,"effects":{"Footstep":{"enabled":false}},"outputs":{"r2":{"gain":0.6}}}}
+```
+
+保存会清空播放队列。自动触发遵守动作、分组和轨道开关。手动素材预览绕过自动条件，保留通道控制。动作识别与播放状态分开，静音时仍可检测并进入下一阶段。
+
 stats 数组依次为待取帧数、采集不足块数、采集溢出包数、最近实取帧数和渲染队列见空次数。full 是渲染空间不足次数。gait 的 0/1/2/3 表示未定、慢走、普通、奔跑。period 为毫秒估计值。impulses 是声音冲击计数，不是游戏步数。log 中 confidence 为相似度。
 
 原 /api/rumble 保留。旧 /api/haptics 配置及 events 字典保留兼容，不作为新系统的真值来源。新配置位于 %LOCALAPPDATA%/PetitPad/feedback/settings.json，未写入时从 assets/haptics 初始化。支持旧文件缺少字段，拒绝未知版本和非法值。无法解析时恢复默认需显式操作并另存 settings.backup.json。

@@ -46,14 +46,14 @@
 #feedback .fb-chip.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
 #feedback .fb-chip.danger{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger)}
 
-/* 四页平滑滑动白蓝导航条 */
+/* 触觉导航 */
 #feedback .fb-nav-bar{
-  position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
-  max-width:520px;margin:14px 0 0;padding:3px;border-radius:12px;
+  position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+  max-width:640px;margin:14px 0 0;padding:3px;border-radius:12px;
   background:var(--surface-soft);border:1px solid var(--line);
 }
 #feedback .fb-nav-slider{
-  position:absolute;top:3px;left:3px;bottom:3px;width:calc((100% - 6px) / 4);
+  position:absolute;top:3px;left:3px;bottom:3px;width:calc((100% - 6px) / 5);
   border-radius:9px;
   background:linear-gradient(135deg,#2B82FF 0%,#1660D6 100%);
   box-shadow:0 3px 10px rgba(22,96,214,.26);
@@ -229,6 +229,33 @@
 #feedback .fb-reset-slot{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:flex-end}
 #feedback .fb-fold-inner{padding:8px 12px 10px}
 
+#feedback .fb-action-line,#feedback .fb-jump,#feedback .fb-channel{
+  display:grid;grid-template-columns:146px minmax(0,1fr) 90px 48px;
+  align-items:center;gap:14px;min-height:47px;border-top:1px solid var(--line);
+}
+#feedback .fb-controls .fb-actions-panel{min-width:0}
+#feedback .fb-controls label{margin:0;min-height:32px}
+#feedback .fb-controls h2{margin-bottom:8px}
+#feedback .fb-controls p{margin:10px 0 0}
+#feedback .fb-controls .fb-row{margin-top:8px}
+#feedback .fb-column-names{color:var(--ink-3);font-size:12px;border:none;min-height:32px}
+#feedback .fb-column-names span:nth-child(n+3){text-align:center}
+#feedback .fb-action-line button{padding:0 8px;min-height:30px;border:none;color:var(--sky-strong)}
+#feedback .fb-action-line select{min-height:30px;width:100%;padding:3px 7px}
+#feedback .fb-no-route,#feedback .fb-jump>span{font-size:12px;color:var(--ink-3);text-align:center}
+#feedback .fb-jump>span{grid-column:2/-1;text-align:start}
+#feedback .fb-action-line[data-jump] label:first-child{padding-left:16px;color:var(--ink-2)}
+#feedback .fb-other{border-block:1px solid var(--line)}
+#feedback .fb-other summary{font-weight:650;font-size:13px;color:var(--sky-deep);cursor:pointer;padding:14px 0}
+#feedback .fb-other p{margin:0 0 10px}
+#feedback .fb-control-head label{font-size:14.5px;font-weight:700;padding-bottom:8px}
+#feedback .fb-channel{grid-template-columns:116px minmax(0,1fr);min-height:42px}
+#feedback .fb-controls label:has(input[type=range]){gap:6px}
+#feedback .fb-controls label:has(input[type=range]) span:empty{display:none}
+#feedback .fb-controls .is-muted output,#feedback .fb-controls .is-muted label{color:var(--ink-3)}
+#feedback .fb-controls :is(input,select):disabled{cursor:not-allowed;opacity:.46}
+#feedback .fb-controls :focus-visible{outline:2px solid var(--sky-strong);outline-offset:3px}
+
 @media (max-width:1040px){
   #shell.feedback-open{display:flex;flex-direction:column;overflow:auto}
   #feedback{overflow:visible}
@@ -236,6 +263,18 @@
   #feedback .fb-grid{grid-template-columns:1fr}
 }
 @media (max-width:640px){
+  #feedback nav button{padding:4px 1px;font-size:12px;line-height:1.35}
+  #feedback .fb-wrap{padding-inline:12px}
+  #feedback .fb-controls section{padding-inline:13px}
+  #feedback .fb-action-line,#feedback .fb-jump{grid-template-columns:minmax(0,1fr) 72px 44px;gap:0 8px;padding:6px 0}
+  #feedback .fb-jump{grid-template-columns:1fr}
+  #feedback .fb-jump>span{grid-column:1}
+  #feedback .fb-column-names{display:none}
+  #feedback .fb-action-line label:has(input[type=range]){grid-row:2;grid-column:1/-1}
+  #feedback .fb-action-line[data-jump] label:first-child{padding-left:6px}
+  #feedback .fb-action-line label{gap:4px}
+  #feedback .fb-channel{grid-template-columns:110px minmax(0,1fr);gap:10px}
+  #feedback .fb-controls .fb-row button{padding-inline:9px}
   #feedback .fb-pair{grid-template-columns:1fr}
   #feedback header{position:static}
   #feedback .fb-emergency-slot{margin-left:0;padding-left:0;border-left:none}

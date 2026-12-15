@@ -181,11 +181,17 @@ API void pp_voice(float* dst, const float* v, const short* wav, float* history) 
     }
 }
 
-API void pp_mix(float* dst, const float* background, float gain, float bed, float* peak) {
+API void pp_mix_channels(float* dst, const float* background, float gain, float bed, float* peak,
+                         float left, float right) {
     peak[0] = peak[1] = 0;
     for (int i = 0; i < 960; ++i) {
         float x = (dst[i] + background[i] * bed) * gain;
-        dst[i] = std::isfinite(x) ? .45f * std::tanh(x / .45f) : 0;
+        const float trim = (i % 2) ? right : left;
+        dst[i] = std::isfinite(x) ? .45f * std::tanh(x / .45f) * std::clamp(trim, 0.f, 1.f) : 0;
         peak[i%2] = std::max(peak[i%2], std::abs(dst[i]));
     }
+}
+
+API void pp_mix(float* dst, const float* background, float gain, float bed, float* peak) {
+    pp_mix_channels(dst, background, gain, bed, peak, 1.f, 1.f);
 }

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import math
 
 from .feedback_audio import Block, F, PCM, Ptr
-from .feedback_config import WAVES
+from .feedback_config import WAVES, action_gain, output_gain
 from .feedback_device import OFF, Output, trigger_block
 
 
@@ -13,8 +13,8 @@ class Signal:
         self.lib = lib
         lib.pp_process.argtypes = [PCM, Block, Ptr, Ptr, Ptr]
         lib.pp_voice.argtypes = [Block, Ptr, Ptr, Ptr]
-        lib.pp_mix.argtypes = [Block, Block, F, F, Ptr]
-        for fn in (lib.pp_process, lib.pp_voice, lib.pp_mix):
+        lib.pp_mix_channels.argtypes = [Block, Block, F, F, Ptr, F, F]
+        for fn in (lib.pp_process, lib.pp_voice, lib.pp_mix_channels):
             fn.restype = None
         self.state = (F * 18)()
         self.metrics = (F * 71)()
@@ -58,13 +58,14 @@ class Mixer:
         self.alternate = False
         self.since = None
         self.blocked = self.duck = self.last_active = 0
+        self.quiet_until = 0
         if self.signal:
             self.signal.clear()
 
     def play(self, cfg, effect, now, samples, manual=False):
         track = cfg["tracks"][effect["track"]]
         key = effect["id"]
-        if not manual and (not effect["enabled"] or not track["enabled"] or now < self.cooldown.get(key, 0)):
+        if not manual and (not action_gain(cfg, effect) or now < self.cooldown.get(key, 0)):
             return False
         priority = 300 if manual else effect["priority"] + track["priority"]
         if len(self.voices) >= 8:
@@ -80,7 +81,7 @@ class Mixer:
             if self.alternate:
                 left, right = right, left
             self.alternate = not self.alternate
-        gain = 1 if manual else track["gain"]
+        gain = (1 if manual else track["gain"]) * effect["gain"]
         pcm = samples.get(effect["wav"], b"")
         if effect["wave"] == "wav" and not pcm:
             return False
@@ -92,7 +93,7 @@ class Mixer:
         self.voices.sort(key=lambda voice: -voice.priority)
         return True
 
-    def render(self, cfg, now, hd, live, *, pulling=True):
+    def render(self, cfg, now, hd, live, *, pulling=True, moving=False):
         s = self.signal
         if s:
             c.memset(s.block, 0, c.sizeof(s.block))
@@ -100,7 +101,6 @@ class Mixer:
                        and now - v.started < v.effect["ms"] / 1000 + .04
                        and (pulling or v.manual or v.effect["id"] != "FishingPull")]
         left = right = 0
-        trigger = cfg["tracks"]["Trigger"]
         blocks = {}
         for voice in self.voices:
             p, effect = voice.params, voice.effect
@@ -117,11 +117,11 @@ class Mixer:
                 if p[12] == 1 or ms < period * .68:
                     left += p[9] * env
                     right += p[10] * env
-            if cfg["triggers"] and trigger["enabled"] and cfg["gain"] > 0:
+            if cfg["triggers"] and cfg["gain"] > 0:
                 for side in ("l2", "r2"):
                     if side not in blocks and effect["trigger"] in (side, "both"):
                         spec = cfg[side]
-                        force = trigger["gain"] * min(1, cfg["gain"] * 2)
+                        force = output_gain(cfg, side) * min(1, cfg["gain"] * 2) * effect["gain"]
                         if spec["mode"] == "dynamic":
                             force *= .25 + .75 * abs(math.sin(math.pi * voice.position / (48 * p[2])))
                         impact = effect["id"] == "TreeChop" and side == "r2" and spec["mode"] == "vibration"
@@ -133,15 +133,23 @@ class Mixer:
             voice.position += 480
         bg = cfg["tracks"]["Environment"]
         bed = bg["gain"] if live and bg["enabled"] and cfg["mode"] != "event" else 0
-        if now < self.duck:
+        # Steps are synthesized in the native audio bed, independently of
+        # Footstep voices. Cover the entire accent and its decay, even for
+        # keyboard movement where no stick input is available.
+        if bed and s and (moving or s.metrics[67] > .0001):
+            bed *= action_gain(cfg, cfg["effects"]["Footstep"])
+        if now < self.quiet_until:
+            bed = 0
+        elif now < self.duck:
             bed *= .08
         elif cfg["mode"] == "mixed":
             bed *= .32
+        lg, rg = output_gain(cfg, "left"), output_gain(cfg, "right")
         if s:
-            s.lib.pp_mix(s.block, s.background, cfg["gain"], bed, s.peak)
+            s.lib.pp_mix_channels(s.block, s.background, cfg["gain"], bed, s.peak, lg, rg)
             left, right = s.peak
         else:
-            left, right = min(.45, left * cfg["gain"]), min(.45, right * cfg["gain"])
+            left, right = min(.45, left * cfg["gain"]) * lg, min(.45, right * cfg["gain"]) * rg
         if max(left, right) > .012 or any(b != OFF for b in blocks.values()):
             self.last_active = now
             if self.since is None:

@@ -31,14 +31,36 @@ def defaults():
     effects = {}
     for file in sorted((ROOT / "assets/haptics").glob("*/*.json")):
         obj = json.loads(file.read_text(encoding="utf8"))
+        obj.setdefault("gain", 1.)
         effects[obj["id"]] = obj
     if not effects:
         raise ValueError("触觉素材库缺失")
     trigger = dict(mode="fixed", force=2, start=2, end=8, frequency=35)
     return dict(version=1, enabled=False, gain=.48, mode="audio", pause=True, triggers=False,
+                grips=True, jump=True,
+                outputs={key: dict(enabled=True, gain=1.) for key in ("left", "right", "l2", "r2")},
                 tracks={name: dict(enabled=True, gain=.8, priority=50) for name in TRACKS},
                 dsp=dict(highPass=32, lowPass=210, gate=.00065, threshold=.1, boost=4, background=.022, stepGate=150),
                 l2=trigger, r2=dict(mode="vibration", force=3, start=1, end=9, frequency=35), effects=effects)
+
+
+def output_gain(cfg, side):
+    channel = cfg["outputs"][side]
+    if not channel["enabled"]:
+        return 0.
+    if side in ("left", "right"):
+        return channel["gain"] if cfg["grips"] else 0.
+    track = cfg["tracks"]["Trigger"]
+    if not cfg["triggers"] or not track["enabled"] or cfg[side]["mode"] == "off" or not cfg[side]["force"]:
+        return 0.
+    return channel["gain"] * track["gain"]
+
+
+def action_gain(cfg, effect):
+    if not cfg["jump"] and effect["id"] in ("JumpTakeoff", "Landing"):
+        return 0.
+    track = cfg["tracks"][effect["track"]]
+    return effect["gain"] if effect["enabled"] and track["enabled"] and track["gain"] else 0.
 
 
 def merge(cfg, patch):
@@ -166,6 +188,12 @@ class Presets:
             if persist:
                 if self.error and self.file.exists():
                     atomic(self.root / "settings.backup.json", self.file.read_bytes())
+                elif self.file.exists():
+                    backup = self.root / "settings.before-controls.json"
+                    if not backup.exists():
+                        original = self.file.read_bytes()
+                        if "outputs" not in json.loads(original):
+                            atomic(backup, original)
                 atomic(self.file, json.dumps(cfg, ensure_ascii=False, indent=2).encode())
             self.samples = samples
             self.config = cfg
