@@ -84,21 +84,96 @@ class TreeChop:
             return score
 
 
+class Fishing:
+    """Recognize the cast, a delayed two-part bite cue, and the reel response."""
+
+    # Band edges in the native 512-point spectrum, at 48 kHz.
+    BANDS = ((0, 6), (6, 12), (12, 16), (16, 32), (32, 64))
+    BITE = normalized((.15, .85, .21, .28, .32))
+    REEL = normalized((.12, .25, .33, .67, .55))
+    TIMEOUT = {"cast": .4, "wait": 60, "hooked": 2, "reel": .65}
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.enter("idle", 0)
+
+    def enter(self, phase, now):
+        self.phase, self.since, self.first = phase, now, None
+
+    def context(self, now, pressed, previous, cancel):
+        if cancel:
+            self.reset()
+        elif pressed and not previous:
+            hooked = self.phase == "hooked" and now - self.since <= 2
+            self.enter("reel" if hooked else "aim", now)
+        elif previous and not pressed:
+            if self.phase == "aim" and now - self.since >= .25:
+                self.enter("cast", now)
+            else:
+                self.reset()
+
+    def match(self, now, metrics):
+        phase, age = self.phase, now - self.since
+        if phase in ("idle", "aim", "pull"):
+            return
+        if age > self.TIMEOUT[phase]:
+            self.reset()
+            return
+        rms, rise = metrics[0], metrics[2]
+        if (phase == "hooked" or rms < .011 or (phase == "wait" and age < .7)
+                or (phase != "wait" and age < .06)):
+            return
+        bins = metrics[3:67]
+        bands = normalized([math.sqrt(sum(x*x for x in bins[a:b])) for a, b in self.BANDS])
+        if not bands:
+            return
+        if phase == "cast":
+            # A falling tool edge alone also occurs on axe swings and UI actions.
+            if rms >= .015 and bands[4] < .20:
+                if self.first is not None and 0 < now - self.first <= .035 and bands[1] >= .76:
+                    self.enter("wait", now)
+                elif rise > .003 and bands[1] >= .86:
+                    self.first = now
+        elif phase == "wait":
+            # The short high-frequency splash follows the tonal attack. Do
+            # not wait for the player's reaction or infer a bite from a timer.
+            if self.first is not None:
+                onset, score, attack = self.first
+                if .009 <= now - onset <= .085 and bands[4] > .55 and rms >= .012:
+                    self.enter("hooked", now)
+                    return "FishingBite", score, attack
+            if rms >= .018 and rise >= .008 and bands[1] > .68:
+                score = sum(x*y for x, y in zip(bands, self.BITE))
+                if score >= .94:
+                    self.first = now, score, bins
+        elif phase == "reel" and rms >= .014 and rise >= .003:
+            score = sum(x*y for x, y in zip(bands, self.REEL))
+            if score >= .91:
+                self.enter("pull", now)
+                return "FishingPull", score, bins
+
+
 class Detector:
     def __init__(self):
         self.log = deque(maxlen=128)
         self.chop = TreeChop()
+        self.fishing = Fishing()
         self.reset()
 
     def reset(self):
         self.chop.reset()
+        self.fishing.reset()
         self.until = {}
         self.previous = frozenset()
         self.next = 0
         self.gait = 0
 
     def context(self, now, actions, moving, building, menu):
-        if menu or building:
+        cancel = menu or building or "close_ui" in actions or "context_exit" in actions
+        self.fishing.context(now, "use_tool" in actions, "use_tool" in self.previous, cancel)
+        if menu or building or self.fishing.phase in ("reel", "pull"):
             self.chop.reset()
         elif "use_tool" in actions and "use_tool" not in self.previous:
             self.chop.reset(now)
@@ -116,23 +191,35 @@ class Detector:
             if active:
                 self.until[key] = now + .18
 
+    def _accept_tool(self, label, score, bins, templates, threshold=.94):
+        vector = normalized(bins)
+        rival = 0
+        for name, positive, sample in templates:
+            similarity = sum(a*b for a, b in zip(vector, sample))
+            if positive and name == label:
+                score = max(score, similarity)
+            elif not positive or "use_tool" in CONTEXT[name]:
+                rival = max(rival, similarity)
+        accepted = score >= threshold and score - rival > .07
+        self.log.append(dict(time=time.time(), event=label if accepted else "Unknown",
+                             candidate=label, confidence=round(score, 4), rival=round(rival, 4)))
+        return accepted
+
     def detect(self, now, metrics, templates, mode, chop_enabled):
+        fish = self.fishing.match(now, metrics)
+        if fish:
+            label, score, bins = fish
+            if self._accept_tool(label, score, bins, templates, .91 if label == "FishingPull" else .94):
+                self.next = now + .15
+                return label
+            self.fishing.reset()
+            return
         if chop_enabled:
             score = self.chop.match(now, metrics)
             if score is not None and now >= self.next:
-                vector = normalized(metrics[3:67])
-                rival = 0
-                for label, positive, sample in templates:
-                    similarity = sum(a*b for a, b in zip(vector, sample))
-                    if positive and label == "TreeChop":
-                        score = max(score, similarity)
-                    elif not positive or "use_tool" in CONTEXT[label]:
-                        rival = max(rival, similarity)
-                accepted = score >= .94 and score - rival > .07
-                self.log.append(dict(time=time.time(), event="TreeChop" if accepted else "Unknown",
-                                     candidate="TreeChop", confidence=round(score, 4), rival=round(rival, 4)))
-                if accepted:
+                if self._accept_tool("TreeChop", score, metrics[3:67], templates):
                     self.chop.pressed = None
+                    self.fishing.reset()
                     self.next = now + .4
                     return "TreeChop"
                 return
@@ -151,7 +238,8 @@ class Detector:
             score = sum(a*b for a, b in zip(vector, sample))
             if not positive:
                 negative = max(negative, score)
-            elif label != "TreeChop" and any(self.until.get(key, 0) >= now for key in CONTEXT[label]):
+            elif label not in ("TreeChop", "FishingBite", "FishingPull") and any(
+                    self.until.get(key, 0) >= now for key in CONTEXT[label]):
                 scores[label] = max(score, scores.get(label, 0))
         ranking = sorted(scores.items(), key=lambda x: -x[1])
         if not ranking:

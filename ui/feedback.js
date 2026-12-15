@@ -273,7 +273,7 @@
     if(page === 0){
       $("#fb-device").textContent = s.format || "请使用 USB 数据线连接 DualSense。";
       $("#fb-mode").textContent = ({
-        audio: "跟随游戏声音。使用工具时会识别砍树声，按住 R2 至命中可感受扳机振动。步伐阈值设为 0 恢复宽频冲击。",
+        audio: "跟随游戏声音。砍树时按 R2 至命中。钓鱼时松开 R2 抛竿，等握把猛震再按住收线。步伐阈值设为 0 恢复宽频冲击。",
         event: "仅播放匹配的情境素材。",
         mixed: "降低背景强度，优先播放匹配的情境素材。"
       })[cfg.mode];
@@ -286,6 +286,7 @@
       const a = s.stats || [];
       $("#fb-log").textContent = [
         "PetitPlanet PID  " + (s.pid || "未识别") + "   " + (s.foreground ? "前台" : "非前台"),
+          "钓鱼  " + ({cast:"核对抛竿声", wait:"等待上钩", hooked:"已检测到上钩声", reel:"核对收线声", pull:"收线中"}[s.fishing] || "待检测"),
         "节奏估计  " + (["待检测", "慢走", "正常", "奔跑"][s.gait || 0]) + "    间隔  " + (s.period || "—") + " ms    冲击数  " + (s.impulses || 0),
         s.format, s.endpoint?.id, "当前素材  " + (s.voices?.join(" / ") || "无"),
         "事件队列  " + s.queue + "/16    丢弃  " + s.dropped + "    HID 错误  " + s.hidErrors,

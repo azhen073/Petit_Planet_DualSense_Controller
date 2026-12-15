@@ -372,7 +372,8 @@ class FeedbackService:
         if self.unverified and not self.hd:
             self.mixer.clear()
             self.unverified = ""
-        out = self.mixer.render(cfg, now, self.hd, live and not self.unverified)
+        out = self.mixer.render(cfg, now, self.hd, live and not self.unverified,
+                                pulling=self.detector.fishing.phase == "pull")
         if self.epoch != key[-1] or self.inhibit:
             self.writer.set()
         elif live or self.mixer.voices or self.hd:
@@ -396,6 +397,7 @@ class FeedbackService:
                            format=self.endpoint_status, verified=verified, capturing=self.capturing,
                            capture=self.capture_status, output="音频触觉" if self.hd else "传统震动" if active else "就绪",
                            voices=[v.effect["id"] for v in self.mixer.voices],
+                           fishing=self.detector.fishing.phase,
                            gait=int(signal.metrics[68]) if self.capturing else 0, impulses=self.impulses,
                            period=round(signal.metrics[69]) if self.capturing else 0,
                            stats=list(self.audio.stats) if self.audio and self.capturing else [],

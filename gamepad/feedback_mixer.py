@@ -92,12 +92,13 @@ class Mixer:
         self.voices.sort(key=lambda voice: -voice.priority)
         return True
 
-    def render(self, cfg, now, hd, live):
+    def render(self, cfg, now, hd, live, *, pulling=True):
         s = self.signal
         if s:
             c.memset(s.block, 0, c.sizeof(s.block))
         self.voices = [v for v in self.voices if v.position < v.effect["ms"] * 48
-                       and now - v.started < v.effect["ms"] / 1000 + .04]
+                       and now - v.started < v.effect["ms"] / 1000 + .04
+                       and (pulling or v.manual or v.effect["id"] != "FishingPull")]
         left = right = 0
         trigger = cfg["tracks"]["Trigger"]
         blocks = {}
