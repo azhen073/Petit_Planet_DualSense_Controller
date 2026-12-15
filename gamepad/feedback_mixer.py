@@ -67,6 +67,9 @@ class Mixer:
         key = effect["id"]
         if not manual and (not action_gain(cfg, effect) or now < self.cooldown.get(key, 0)):
             return False
+        if not manual and key == "FishingPull":
+            # A fast reel can arrive during the second bite pulse.
+            self.voices = [v for v in self.voices if v.manual or v.effect["id"] != "FishingBite"]
         priority = 300 if manual else effect["priority"] + track["priority"]
         if len(self.voices) >= 8:
             weak = min(self.voices, key=lambda v: v.priority)

@@ -134,7 +134,9 @@ API void pp_process(const short* src, float* dst, float* state, const float* cfg
         for (int c = 0; c < 2; ++c) {
             float& sample = dst[2*i + c];
             float pan = cadence && (c ? alternate : -alternate) > 0 ? .58f : 1.f;
-            sample = sample * cfg[5] + (sample * accent * .55f + hit * cfg[4] * .17f) * pan;
+            // Leave room above the walking pulse for takeoff and impacts.
+            // Keep the ambience independent of the accent level.
+            sample = sample * cfg[5] + (sample * accent * .34f + hit * cfg[4] * .105f) * pan;
         }
     }
     lowFloor += .045f * (bass - lowFloor);
@@ -161,7 +163,10 @@ API void pp_voice(float* dst, const float* v, const short* wav, float* history) 
         float env = ms < v[5] ? ms / v[5] :
             std::lerp(1.f, v[7], std::min(1.f, (ms - v[5]) / std::max(.01f, v[6])));
         env *= std::min(1.f, (period - local - 1) / std::max(1.f, v[8] * 48));
-        if (v[12] > 1 && local > period * .68f) env = 0;
+        if (v[12] > 1) {
+            const float remaining = period * .68f - local;
+            env *= std::clamp(remaining / 288.f, 0.f, 1.f);
+        }
         float hz = v[3];
         if (kind == 3) hz += (v[4] - hz) * local / (2.f * period);
         float phase = tau * hz * local / 48000.f;

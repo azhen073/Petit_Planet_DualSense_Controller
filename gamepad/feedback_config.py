@@ -27,6 +27,30 @@ LIMITS = {
 }
 
 
+def tune_stock_effects(effects, tracks):
+    """Upgrade only factory envelopes. Leave user levels, routes and WAVs alone."""
+    fields = ("ms", "hz", "endHz", "left", "right", "attack", "decay", "sustain", "release", "repeats")
+    profiles = {
+        "JumpTakeoff": ((95, 72, 158, .42, .48, 4, 28, .45, 25, 1),
+                        (135, 78, 172, .39, .54, 3, 58, .60, 36, 1)),
+        "Landing": ((175, 125, 42, .80, .70, 5, 35, .60, 30, 1),
+                    (205, 103, 48, .74, .57, 3, 82, .64, 65, 1)),
+        "MiningHit": ((260, 155, 48, .92, 1., 2, 140, .75, 65, 1),
+                      (220, 171, 82, .46, .77, 2, 65, .49, 50, 1)),
+        "FishingBite": ((240, 132, 58, 1., 1., 2, 145, .84, 55, 1),
+                        (380, 118, 62, 1., 1., 2, 96, .94, 74, 2)),
+    }
+    for key, (old, new) in profiles.items():
+        item = effects.get(key, {})
+        if item.get("wave") != "sweep" or tuple(item.get(k) for k in fields) != old:
+            continue
+        item.update(zip(fields, new))
+        if key == "FishingBite" and item.get("track") == "Interaction":
+            interaction = tracks.get("Interaction", {})
+            if interaction.get("enabled", True) and interaction.get("gain", 1):
+                item["track"] = "Impact"
+
+
 def defaults():
     effects = {}
     for file in sorted((ROOT / "assets/haptics").glob("*/*.json")):
@@ -35,8 +59,9 @@ def defaults():
         effects[obj["id"]] = obj
     if not effects:
         raise ValueError("触觉素材库缺失")
+    tune_stock_effects(effects, {})
     trigger = dict(mode="fixed", force=2, start=2, end=8, frequency=35)
-    return dict(version=1, enabled=False, gain=.48, mode="audio", pause=True, triggers=False,
+    return dict(version=1, tuning=2, enabled=False, gain=.48, mode="audio", pause=True, triggers=False,
                 grips=True, jump=True,
                 outputs={key: dict(enabled=True, gain=1.) for key in ("left", "right", "l2", "r2")},
                 tracks={name: dict(enabled=True, gain=.8, priority=50) for name in TRACKS},
@@ -87,6 +112,8 @@ def merge(cfg, patch):
             valid = v in WAVES
         elif k == "wav":
             valid = isinstance(v, str) and (not v or re.fullmatch(r"[a-f0-9]{64}", v))
+        elif k == "track" and cfg.get("id") == "FishingBite":
+            valid = v in ("Interaction", "Impact")
         elif k == "trigger":
             valid = v in ("none", "l2", "r2", "both")
         else:
@@ -156,6 +183,8 @@ class Presets:
                 raw = json.loads(self.file.read_text(encoding="utf8"))
                 if raw.get("version", 1) != 1:
                     raise ValueError("暂不支持此配置版本")
+                if "tuning" not in raw:
+                    tune_stock_effects(raw.get("effects", {}), raw.get("tracks", {}))
                 self.update(raw, persist=False)
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 self.error = str(exc)
@@ -190,10 +219,14 @@ class Presets:
                     atomic(self.root / "settings.backup.json", self.file.read_bytes())
                 elif self.file.exists():
                     backup = self.root / "settings.before-controls.json"
-                    if not backup.exists():
+                    tuning_backup = self.root / "settings.before-tuning.json"
+                    if not backup.exists() or not tuning_backup.exists():
                         original = self.file.read_bytes()
-                        if "outputs" not in json.loads(original):
+                        saved = json.loads(original)
+                        if "outputs" not in saved and not backup.exists():
                             atomic(backup, original)
+                        if "tuning" not in saved and not tuning_backup.exists():
+                            atomic(tuning_backup, original)
                 atomic(self.file, json.dumps(cfg, ensure_ascii=False, indent=2).encode())
             self.samples = samples
             self.config = cfg

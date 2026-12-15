@@ -51,7 +51,7 @@ class TreeChop:
             self.reset()
             return
         rms, rise = metrics[0], metrics[2]
-        if age < .14 or rms < .012:
+        if age < .14 or rms < .008:
             return
         bins = metrics[3:67]
         bands = normalized([math.sqrt(sum(x*x for x in bins[a:b])) for a, b in self.BANDS])
@@ -59,8 +59,8 @@ class TreeChop:
             return
         # An empty swing can be louder than a hit. Only an early swing
         # qualifies for the sharp impact path below.
-        if age <= .34 or (self.swing is None and age <= .44):
-            if bands[1] >= .70 and rise >= .003 and rms > self.peak:
+        if age <= .375 or (self.swing is None and age <= .44):
+            if bands[1] >= .68 and rise >= .002 and rms > self.peak:
                 self.swing, self.peak = now, rms
                 self.quiet_until = self.pressed + .61
             return
@@ -69,18 +69,21 @@ class TreeChop:
         gap = now - self.swing
         # A hit without a wood drop has a sustained low note instead of
         # a sharp crack. Require two adjacent 10 ms blocks, even on decay.
-        if (.40 <= age and .05 <= gap <= .36 and rms >= max(.03, self.peak * .8)
+        if (.40 <= age and .05 <= gap <= .36 and rms >= max(.022, self.peak * .8)
                 and math.hypot(*bands[3:]) < .15):
             score = sum(x*y for x, y in zip(bands, self.THUD))
             if score >= .94:
                 self.thud = now
                 if previous_thud is not None and 0 < now - previous_thud <= .025:
                     return score
-        if (self.swing - self.pressed > .34 or not .13 <= gap <= .32
-                or rms < max(.025, self.peak * .8) or rise < (.62 if rms < .04 else .43) * rms):
+        # The first strong wood transient can straddle two capture blocks.
+        # Allow a softer onset only for a distinct crack after an early swing.
+        if (self.swing - self.pressed > .375 or not .13 <= gap <= .32
+                or rms < max(.017, self.peak * .65) or rise < .32 * rms):
             return
         score = sum(x*y for x, y in zip(bands, self.WOOD))
-        if bands[2] >= .35:
+        sharp = rms >= .025 and rise >= (.62 if rms < .04 else .43) * rms
+        if bands[2] >= .35 and (sharp or (score >= .96 and bands[4] >= .12 and age >= .39)):
             return score
 
 
