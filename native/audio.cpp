@@ -36,12 +36,13 @@ struct Activation final : RuntimeClass<RuntimeClassFlags<ClassicCom>,
 };
 
 struct Session {
+    static constexpr unsigned RING_SAMPLES = 11520; // 120 ms interleaved stereo (5760 frames)
     ComPtr<IAudioClient> capture, render;
     ComPtr<IAudioCaptureClient> input;
     ComPtr<IAudioRenderClient> output;
     UINT32 size = 0;
-    bool floating = false, started = false;
-    std::array<short, 3840> ring{}; // 40 ms interleaved stereo
+    bool floating = false, started = false, primed = false;
+    std::array<short, RING_SAMPLES> ring{};
     unsigned head = 0, used = 0, over = 0, under = 0, starved = 0;
 };
 
@@ -62,6 +63,7 @@ API void pp_stop_capture(Session* s) {
     s->input.Reset();
     s->capture.Reset();
     s->used = s->head = 0;
+    s->primed = false;
 }
 API void pp_close(Session* s) {
     pp_stop_render(s);
@@ -99,7 +101,7 @@ API HRESULT pp_capture(Session* s, DWORD pid) {
 
 API HRESULT pp_read(Session* s, short* dst, unsigned* stats) {
     if (!s->input) return E_UNEXPECTED;
-    for (int packet = 0; packet < 12; ++packet) {
+    for (int packet = 0; packet < 32; ++packet) {
         UINT32 count = 0;
         CHECK(s->input->GetNextPacketSize(&count));
         if (!count) break;
@@ -123,7 +125,8 @@ API HRESULT pp_read(Session* s, short* dst, unsigned* stats) {
     std::fill(dst + n, dst + 960, 0);
     s->used -= n;
     s->head = (s->head + n) % s->ring.size();
-    if (n < 960) ++s->under;
+    if (n == 960) s->primed = true;
+    else if (s->primed) ++s->under;
     stats[0] = s->used / 2;
     stats[1] = s->under;
     stats[2] = s->over;
@@ -204,7 +207,7 @@ API HRESULT pp_endpoint(Session* s, const wchar_t* path, wchar_t* deviceId, unsi
     CoTaskMemFree(closest);
     if (supported != S_OK) return AUDCLNT_E_UNSUPPORTED_FORMAT;
     if (!start) return S_OK;
-    CHECK(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 300000, 0, raw, nullptr));
+    CHECK(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 600000, 0, raw, nullptr));
     CHECK(client->GetBufferSize(&s->size));
     if (s->size < 480) return AUDCLNT_E_BUFFER_TOO_LARGE;
     CHECK(client->GetService(IID_PPV_ARGS(&s->output)));
@@ -220,8 +223,11 @@ API HRESULT pp_write(Session* s, const float* stereo) {
     if (s->started && !padding) ++s->starved;
     if (padding + 480 > s->size) return S_FALSE;
     BYTE* p = nullptr;
-    // Keep one engine period in reserve. Re-prime after a scheduling stall.
-    if (!padding && s->size >= 960) {
+    // Keep two engine periods (20 ms) in reserve. Re-prime after a scheduling stall.
+    if (!padding && s->size >= 1440) {
+        CHECK(s->output->GetBuffer(960, &p));
+        CHECK(s->output->ReleaseBuffer(960, AUDCLNT_BUFFERFLAGS_SILENT));
+    } else if (!padding && s->size >= 960) {
         CHECK(s->output->GetBuffer(480, &p));
         CHECK(s->output->ReleaseBuffer(480, AUDCLNT_BUFFERFLAGS_SILENT));
     }

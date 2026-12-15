@@ -17,7 +17,6 @@ from gamepad.daemon import Daemon, Hub
 from gamepad.engine import ConfigStore, Engine, EngineConfig, apply_radial_deadzone
 from gamepad.haptic_config import HapticStore
 from gamepad.hid_native import DUALSENSE_PIDS, SONY_VID
-from gamepad.hud_config import HudConfigStore
 from gamepad.input_mode import PETITPAD_EXTRA_INFO
 from gamepad.model import Button, Device, Kind, Reading
 from gamepad import sink as sm
@@ -157,7 +156,6 @@ class GameplayFixesTests(unittest.TestCase):
                 store=BindingStore(root / "bindings.json"),
                 haptic_store=HapticStore(root / "haptics.json"),
                 config_store=ConfigStore(root / "config.json"),
-                hud_config_store=HudConfigStore(root / "hud_config.json"),
             )
             self.assertFalse(daemon._build_mode)
 
@@ -202,7 +200,6 @@ class GameplayFixesTests(unittest.TestCase):
             store=BindingStore(root / "bindings.json"),
             haptic_store=HapticStore(root / "haptics.json"),
             config_store=ConfigStore(root / "config.json"),
-            hud_config_store=HudConfigStore(root / "hud_config.json"),
         )
         daemon.engine.config.menu_navigation = False
         daemon.engine.config.target_any_window = True
@@ -330,10 +327,10 @@ class GameplayFixesTests(unittest.TestCase):
             events.clear()
 
             # Synthetic SendInput (is_hardware=False or PETITPAD_EXTRA_INFO) MUST NOT exit mouse mode
-            daemon.hud.input_mode.note_raw_kbm_event(
+            daemon.input_mode.note_raw_kbm_event(
                 is_hardware=False, extra_info=0, kind="keyboard", vkey=0x41, now=2.0
             )
-            daemon.hud.input_mode.note_raw_kbm_event(
+            daemon.input_mode.note_raw_kbm_event(
                 is_hardware=True, extra_info=PETITPAD_EXTRA_INFO, kind="keyboard", vkey=0x41, now=2.01
             )
             self.assertTrue(daemon._mouse_mode)
@@ -341,7 +338,7 @@ class GameplayFixesTests(unittest.TestCase):
             self.assertIn(alt, daemon.sink._keys)
 
             # Real physical keyboard typing ('A' = 0x41) MUST immediately exit both mouse modes & release LALT
-            daemon.hud.input_mode.note_raw_kbm_event(
+            daemon.input_mode.note_raw_kbm_event(
                 is_hardware=True, extra_info=0, kind="keyboard", vkey=0x41, now=2.05
             )
             self.assertFalse(daemon._mouse_mode)

@@ -1,8 +1,9 @@
 #shell.feedback-open > :not(.rail):not(#feedback){display:none}
-#shell.feedback-open{grid-template-columns:68px minmax(0,1fr)}
+#shell.feedback-open{grid-template-columns:72px minmax(0,1fr)}
 #shell.feedback-open .rail-btn.active:not(#feedback-open){
   background:transparent;color:var(--ink-2);border-color:transparent;box-shadow:none;
 }
+#shell.feedback-open .rail-btn.active:not(#feedback-open)::before{opacity:0;transform:translateY(-50%) scaleY(0.35)}
 
 #feedback{
   overflow:auto;

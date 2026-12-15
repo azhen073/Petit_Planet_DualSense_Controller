@@ -1139,9 +1139,12 @@ function applyState(state){
     document.getElementById("captureBox").hidden = true;
   }
 
-  // 录制模式下把实体手柄按键送给录制状态机
+  // 录制模式下把实体手柄按键（含 XInput 模拟扳机 LT/RT）送给录制状态机
   if(capture.actionId){
-    stepCaptureFromGamepad(reading.pressed || []);
+    const capPressed = new Set(reading.pressed || []);
+    if((reading.left_trigger || 0) >= 0.45) capPressed.add("l2");
+    if((reading.right_trigger || 0) >= 0.45) capPressed.add("r2");
+    stepCaptureFromGamepad([...capPressed]);
   }
 
   const newId = device ? device.id : "";
@@ -1441,7 +1444,12 @@ async function triggerRescan(){
 async function triggerRumble(){
   const hint = document.getElementById("quickActionHint");
   const res = await workbenchApi.post("/api/rumble", {strength: 0.45, duration: 0.22});
-  if(res && res.ok){ hint.textContent = "已触发震动"; return; }
+  if(res){
+    if(res.ok){ hint.textContent = "已触发震动"; return; }
+    hint.textContent = res.error || (res.blocked ? "震动已被触觉设置禁止" : "请先连接支持震动的实体手柄");
+    return;
+  }
+  // 仅在无本地后端（纯浏览器静态预览）时回退 Web Gamepad API，绝不绕过后端紧急停止状态
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   const gp = [...pads].find(Boolean);
   if(gp && gp.vibrationActuator && gp.vibrationActuator.playEffect){

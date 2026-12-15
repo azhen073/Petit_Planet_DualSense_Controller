@@ -54,12 +54,12 @@ class ConfigTests(unittest.TestCase):
         d = Detector()
         v = [1.] + [0.] * 63
         metrics = [.2, .12, .05] + v
-        refs = [("MiningHit", True, v)]
+        refs = [("Planting", True, v)]
         self.assertIsNone(d.match(1, metrics, refs))
-        d.context(1, {"use_tool"}, False, False, False)
+        d.context(1, {"sow_seed"}, False, False, False)
         self.assertIsNone(d.match(1, metrics, []))
-        self.assertIsNone(d.match(1, metrics, refs + [("MiningHit", False, v)]))
-        self.assertEqual(d.match(1.1, metrics, refs), "MiningHit")
+        self.assertIsNone(d.match(1, metrics, refs + [("Planting", False, v)]))
+        self.assertEqual(d.match(1.1, metrics, refs), "Planting")
         self.assertIsNone(d.match(1.12, metrics, refs))
         self.assertIsNone(d.match(1.6, metrics, refs))
 

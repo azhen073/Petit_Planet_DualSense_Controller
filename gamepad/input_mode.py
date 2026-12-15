@@ -24,7 +24,6 @@ import threading
 import time
 from typing import Any, Callable
 
-from .event_bus import EventBus
 from .model import Reading
 
 # Magic tag stamped into INPUT.ki.dwExtraInfo / INPUT.mi.dwExtraInfo by InputSink
@@ -120,13 +119,11 @@ class InputModeDetector:
 
     def __init__(
         self,
-        bus: EventBus | None = None,
         *,
         enable_raw_input: bool = True,
         on_physical_input: Callable[[str, int], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self._bus = bus
         self._enable_raw_input = bool(enable_raw_input and sys.platform == "win32")
         self.on_physical_input = on_physical_input
         self._policy = "auto"  # "auto" | "controller" | "kbm"
@@ -146,7 +143,9 @@ class InputModeDetector:
         self._stop_event = threading.Event()
         self._wndproc_ref = None
 
-    def start(self) -> None:
+    def start(self, *, enable_raw_input: bool | None = None) -> None:
+        if enable_raw_input is not None:
+            self._enable_raw_input = bool(enable_raw_input and sys.platform == "win32")
         if not self._enable_raw_input or self._raw_thread is not None:
             return
         self._stop_event.clear()
@@ -264,31 +263,14 @@ class InputModeDetector:
             return
         if not force and (now - self._last_switch_mono) < self.SWITCH_COOLDOWN_SECONDS:
             return
-        prev = self._active_mode
         self._active_mode = target
         self._last_switch_mono = now
-        if self._bus is not None:
-            self._bus.publish(
-                "input.mode_changed",
-                {
-                    "previous": prev,
-                    "mode": target,
-                    "policy": self._policy,
-                    "reason": reason,
-                },
-                source="input_mode_detector",
-            )
 
     def mode(self) -> str:
         with self._lock:
             if self._policy in (INPUT_MODE_CONTROLLER, INPUT_MODE_KBM):
                 return self._policy
             return self._active_mode
-
-    def should_hide_hud(self, *, hide_on_kbm: bool) -> bool:
-        if not hide_on_kbm:
-            return False
-        return self.mode() == INPUT_MODE_KBM
 
     def state(self) -> dict[str, Any]:
         with self._lock:

@@ -9,10 +9,8 @@ import threading
 import time
 
 from .bindings import ACTION_CATALOG, ACTIONS_BY_ID, BindingStore, ChordResolver
-from .context_manager import ContextManager
 from .devices import GamepadManager, list_hid_pads
 from .engine import Command, ConfigStore, Engine, EngineConfig
-from .event_bus import EventBus
 from .frame_input import (
     CLICK_SUPPRESS_WINDOW as CLICK_SUPPRESS_WINDOW,
     ClickSuppressor,
@@ -23,8 +21,7 @@ from .haptic_config import HapticStore
 from .feedback_service import FeedbackService
 from .haptic_runtime import HapticRuntime
 from .hid_native import DUALSENSE_PIDS, SONY_VID
-from .hud_config import HudConfigStore
-from .hud_service import HudService
+from .input_mode import InputModeDetector
 from .model import Button, Kind, Reading
 from .menu_navigation import (
     AVAILABLE as MENU_NAV_AVAILABLE,
@@ -267,10 +264,17 @@ class Hub:
         return []
 
     def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+        return self.rumble_detailed(strength, duration)[0]
+
+    def rumble_detailed(self, strength: float = 0.45, duration: float = 0.22) -> tuple[bool, str, bool]:
         owner = self.owner
         if owner is not None:
-            return owner.rumble(strength, duration)
-        return False
+            fn = getattr(owner, "rumble_detailed", None)
+            if callable(fn):
+                return fn(strength, duration)
+            ok = owner.rumble(strength, duration)
+            return ok, ("" if ok else "当前手柄不支持震动"), False
+        return False, "后端未就绪", False
 
     def haptics(self) -> dict:
         owner = self.owner
@@ -310,7 +314,6 @@ class Daemon:
         store: BindingStore | None = None,
         haptic_store: HapticStore | None = None,
         config_store: ConfigStore | None = None,
-        hud_config_store: HudConfigStore | None = None,
     ) -> None:
         self.hub = hub or Hub()
         self.hub.owner = self
@@ -321,16 +324,10 @@ class Daemon:
         self.store = store or BindingStore()
         self.haptic_store = haptic_store or HapticStore()
         self.haptic_runtime = HapticRuntime()
-        self.event_bus = EventBus()
-        self.context_manager = ContextManager(self.event_bus)
-        self.hud = HudService(
-            binding_store=self.store,
-            context_manager=self.context_manager,
-            event_bus=self.event_bus,
-            config_store=hud_config_store,
-            allow_native=False,
+        self.input_mode = InputModeDetector(
+            enable_raw_input=False,
+            on_physical_input=self._on_physical_kbm_input,
         )
-        self.hud_error = ""
         self.feedback = None
         self.feedback_error = ""
         # 真实游戏事件注入点；没有检测器时保持为空，触觉层绝不凭 A 键猜钓鱼事件。
@@ -351,8 +348,7 @@ class Daemon:
         self._tool_cycle_latched = False
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
-        self.sink.on_synthetic_output = self.hud.note_synthetic_output
-        self.hud.input_mode.on_physical_input = self._on_physical_kbm_input
+        self.sink.on_synthetic_output = self.input_mode.note_synthetic_output
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -480,43 +476,11 @@ class Daemon:
         finally:
             self._op_lock.release()
 
-    @staticmethod
-    def _unswap_nintendo_buttons(buttons: frozenset[Button]) -> frozenset[Button]:
-        """把 Switch 东侧确认模式下的逻辑 SOUTH/EAST 还原为真实物理键位供 HUD 高亮。"""
-        if Button.SOUTH not in buttons and Button.EAST not in buttons:
-            return buttons
-        out = set(buttons)
-        has_south = Button.SOUTH in out
-        has_east = Button.EAST in out
-        out.discard(Button.SOUTH)
-        out.discard(Button.EAST)
-        if has_east:
-            out.add(Button.SOUTH)
-        if has_south:
-            out.add(Button.EAST)
-        return frozenset(out)
-
-    def _clear_hud_input_locked(self, device, gstat: dict | None = None, now: float | None = None) -> None:
-        """在暂停/断连/数据过期/录键时清空 HUD 的实时按键高亮与活动动作（故障隔离）。"""
-        try:
-            gs = gstat if isinstance(gstat, dict) else self._cached_game_status
-            self.hud.clear_input(
-                device=device,
-                all_devices=self.devices,
-                game_hwnd=int(gs.get("game_hwnd", 0) or 0),
-                game_running=bool(gs.get("game_running")),
-                foreground=bool(gs.get("foreground")),
-                now=now,
-            )
-        except Exception:
-            pass
-
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
         self.sink.release_all()
         self._reset_pipeline_locked()
         self.haptic_runtime.reset()
-        self._clear_hud_input_locked(self._device())
         if self.feedback is not None:
             self.feedback.invalidate()
         if not self._is_dualsense(self._device()):
@@ -533,24 +497,38 @@ class Daemon:
         if self.sink.has_pending_release():
             self.sink.release_all()
 
+    def _effective_physical_buttons(self, reading: Reading) -> frozenset[Button]:
+        """把模拟扳机（LT/RT）按引擎阈值并入物理按键集合，避免暂停/录键恢复后漏过滤。"""
+        pressed = set(reading.pressed)
+        cfg = self.engine.config
+        l_thresh = cfg.trigger_release if Button.L2 in self._stale_pressed else cfg.trigger_threshold
+        r_thresh = cfg.trigger_release if Button.R2 in self._stale_pressed else cfg.trigger_threshold
+        if reading.left_trigger > l_thresh if Button.L2 in self._stale_pressed else reading.left_trigger >= l_thresh:
+            pressed.add(Button.L2)
+        if reading.right_trigger > r_thresh if Button.R2 in self._stale_pressed else reading.right_trigger >= r_thresh:
+            pressed.add(Button.R2)
+        return frozenset(pressed)
+
     def _filtered_reading(self, reading: Reading) -> Reading:
-        """过滤仍在物理按住但已被作废的键，直到它们真正松开。"""
+        """过滤仍在物理按住但已被作废的键（含 LT/RT 模拟扳机），直到它们真正松开。"""
         if not self._stale_pressed:
             return reading
-        physical = frozenset(reading.pressed)
+        physical = self._effective_physical_buttons(reading)
         self._stale_pressed.intersection_update(physical)
         if not self._stale_pressed:
             return reading
         return replace(
             reading,
-            pressed=frozenset(p for p in physical if p not in self._stale_pressed),
+            pressed=frozenset(p for p in reading.pressed if p not in self._stale_pressed),
+            left_trigger=0.0 if Button.L2 in self._stale_pressed else reading.left_trigger,
+            right_trigger=0.0 if Button.R2 in self._stale_pressed else reading.right_trigger,
         )
 
     def set_enabled(self, enabled: bool) -> None:
         with self._op_lock:
             self.enabled = bool(enabled)
             if not self.enabled:
-                self._clear_input_state_locked()
+                self._invalidate_held_keys_locked()
             self.hub.publish(
                 enabled=self.enabled,
                 active_actions=[] if not self.enabled else self.hub.snapshot().get("active_actions", []),
@@ -606,7 +584,6 @@ class Daemon:
                 build_overrides=data["build_overrides"],
                 touchpad_swipes=data["touchpad_swipes"],
             )
-            self.event_bus.publish("bindings.changed", {"source": "update"}, source="daemon")
             return data
 
     def reset_bindings(self) -> dict:
@@ -624,7 +601,6 @@ class Daemon:
                 build_mode=False,
                 build_tool_group=0,
             )
-            self.event_bus.publish("bindings.changed", {"source": "reset"}, source="daemon")
             return data
 
     def set_touchpad_mode(self, mode: str) -> str:
@@ -682,17 +658,37 @@ class Daemon:
             )
             return payload
 
-    def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+    def rumble_detailed(self, strength: float = 0.45, duration: float = 0.22) -> tuple[bool, str, bool]:
+        """统一震动入口：返回 (ok, reason, blocked)，禁止绕过紧急停止或握把静音设置。"""
         with self._op_lock:
-            if self._is_dualsense(self._device()):
+            if self.feedback is not None and self.feedback.inhibit:
+                return False, "触觉反馈已紧急停止，请先在「触觉」页恢复", True
+            device = self._device()
+            if device is None:
+                return False, "请先连接支持震动的实体手柄", False
+            if self._is_dualsense(device):
                 if not self.feedback:
-                    return False
+                    return False, "触觉服务未运行", False
                 try:
                     self.feedback.command("rumble", dict(strength=strength, duration=duration))
-                    return True
-                except ValueError:
-                    return False
-            return self.manager.rumble(self._device(), strength=strength, duration=duration)
+                    return True, "", False
+                except ValueError as exc:
+                    return False, str(exc), True
+            if (
+                self.feedback is not None
+                and self.feedback.worker.is_alive()
+                and self.manager.feedback_reader(device) is not None
+            ):
+                try:
+                    self.feedback.command("rumble", dict(strength=strength, duration=duration))
+                    return True, "", False
+                except ValueError as exc:
+                    return False, str(exc), True
+            ok = self.manager.rumble(device, strength=strength, duration=duration)
+            return ok, ("" if ok else "当前手柄不支持震动"), False
+
+    def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+        return self.rumble_detailed(strength, duration)[0]
 
     def set_haptic_game_events(self, events: dict) -> dict:
         with self._op_lock:
@@ -1090,7 +1086,6 @@ class Daemon:
             if device is None or not self.enabled:
                 self._invalidate_held_keys_locked()
                 self._release_outputs_locked()
-                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict() if device is not None else None,
@@ -1122,7 +1117,6 @@ class Daemon:
                 else:
                     self._release_outputs_locked()
                 self._reset_pipeline_locked()
-                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1157,7 +1151,6 @@ class Daemon:
                 # 键鼠、清待发点击与组合键状态；旧按住键记录为 stale，恢复后
                 # 必须先松开再按下才重新触发。
                 self._invalidate_held_keys_locked()
-                self._clear_hud_input_locked(device, gstat, now)
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1180,7 +1173,7 @@ class Daemon:
             # Steam Input 等虚拟设备占住 slot 0 时，自动切到真正在动的槽位。
             if self._maybe_switch_xinput_slot(now, device, reading):
                 return
-            self._last_pressed = frozenset(reading.pressed)
+            self._last_pressed = self._effective_physical_buttons(reading)
             reading = self._filtered_reading(reading)
             cmd = self.engine.step(reading, dt)
 
@@ -1190,13 +1183,22 @@ class Daemon:
                     self.feedback.invalidate()
                 if self.sink.active:
                     self.sink.release_all()
-                self._clear_hud_input_locked(device, gstat, now)
+                trigger_btns: set[Button] = set()
+                if Button.L2 in cmd.pressed:
+                    trigger_btns.add(Button.L2)
+                if Button.R2 in cmd.pressed:
+                    trigger_btns.add(Button.R2)
+                capture_reading = (
+                    replace(reading, pressed=frozenset(reading.pressed | trigger_btns))
+                    if trigger_btns
+                    else reading
+                )
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
                     devices=[d.as_dict() for d in self.devices],
                     profile=self._profile(device.kind).as_dict(),
-                    reading=reading.as_dict(),
+                    reading=capture_reading.as_dict(),
                     config=self.engine.config.as_dict(),
                     bindings=self.store.bindings,
                     build_overrides=self.store.build_overrides,
@@ -1368,55 +1370,17 @@ class Daemon:
                     self._exit_mouse_mode_locked(release_all=False, release_alt=False, now=now)
                 self._was_game_sent = bool(sent)
 
-            if self.feedback is not None and self._is_dualsense(device):
+            if self.feedback is not None:
                 reader = self.manager.feedback_reader(device)
-                actions = frozenset(held | frame_input["tapped_actions"]) if sent and self.sink.last_send_ok else frozenset()
-                moving = max(abs(frame_input["move_x"]), abs(frame_input["move_y"])) > MOVE_THRESHOLD
-                self.feedback.publish(reader, gstat, actions, moving and sent and self.sink.last_send_ok,
-                                      self._build_mode, menu)
-            elif self.feedback is not None:
-                self.feedback.invalidate()
+                if reader is not None:
+                    actions = frozenset(held | frame_input["tapped_actions"]) if sent and self.sink.last_send_ok else frozenset()
+                    moving = max(abs(frame_input["move_x"]), abs(frame_input["move_y"])) > MOVE_THRESHOLD
+                    self.feedback.publish(reader, gstat, actions, moving and sent and self.sink.last_send_ok,
+                                          self._build_mode, menu)
+                else:
+                    self.feedback.invalidate()
 
-            # Shared Perception/Context & fault-isolated HUD publication
-            try:
-                menu_frame = self.menu_capture.latest
-                menu_kind = menu_frame.layout.kind if (menu and menu_frame is not None) else ""
-                self.context_manager.update_window_state(
-                    game_running=bool(gstat.get("game_running")),
-                    foreground=bool(gstat.get("foreground")),
-                    now=now,
-                )
-                self.context_manager.update_input_state(
-                    build_mode=self._build_mode,
-                    build_tool_group=self._build_tool_group,
-                    held_actions=held,
-                    tapped_actions=frame_input["tapped_actions"],
-                    menu_kind=menu_kind,
-                    mouse_mode=self._mouse_mode,
-                    active_tool=str(self.haptic_store.config.get("active_tool", "")),
-                    now=now,
-                )
-                switch_swapped = bool(self.engine.config.nintendo_confirm_east and reading.kind == Kind.SWITCH)
-                hud_pressed = self._unswap_nintendo_buttons(cmd.pressed) if switch_swapped else cmd.pressed
-                hud_mods = self._unswap_nintendo_buttons(act_frame.active_modifiers) if switch_swapped else act_frame.active_modifiers
-                self.hud.publish_input(
-                    device=device,
-                    all_devices=self.devices,
-                    reading=reading,
-                    pressed_buttons=hud_pressed,
-                    active_actions=frozenset(held | frame_input["tapped_actions"]),
-                    active_modifiers=hud_mods,
-                    build_mode=self._build_mode,
-                    build_tool_group=self._build_tool_group,
-                    nintendo_confirm_east=self.engine.config.nintendo_confirm_east,
-                    game_hwnd=int(gstat.get("game_hwnd", 0) or 0),
-                    game_running=bool(gstat.get("game_running")),
-                    foreground=bool(gstat.get("foreground")),
-                    now=now,
-                )
-            except Exception:
-                # HUD / context errors MUST NEVER interrupt controller input or haptics
-                pass
+            self.input_mode.note_controller_reading(reading, now=now)
 
             active_actions = sorted(held | frame_input["tapped_actions"])
             if menu_click and sent and self.sink.last_send_ok:
@@ -1460,12 +1424,6 @@ class Daemon:
                     **diag,
                 )
 
-    def _on_feedback_game_event(self, event_name: str, confidence: float = 1.0) -> None:
-        try:
-            self.context_manager.submit_audio_event(event_name, confidence)
-        except Exception:
-            pass
-
     def run(self, stop: threading.Event | None = None) -> None:
         """120Hz 主循环：只做热键、读手柄、算动作、发输入，不做慢速枚举。
 
@@ -1480,15 +1438,15 @@ class Daemon:
         menu_thread: threading.Thread | None = None
         if not stop.is_set():
             try:
-                self.feedback = FeedbackService(on_game_event=self._on_feedback_game_event)
+                self.feedback = FeedbackService()
                 self.feedback.start()
             except Exception as exc:
                 self.feedback_error = str(exc)
                 self.feedback = None
             try:
-                self.hud.start(enable_native=True)
-            except Exception as exc:
-                self.hud_error = str(exc)
+                self.input_mode.start(enable_raw_input=True)
+            except Exception:
+                pass
             self._bg_monitor_active = True
             bg_thread = threading.Thread(
                 target=self._background_monitor,
@@ -1575,7 +1533,7 @@ class Daemon:
                     if self.feedback is not None:
                         self.feedback.close()
                     try:
-                        self.hud.stop()
+                        self.input_mode.stop()
                     except Exception:
                         pass
                     if not self._is_dualsense(self._device()):

@@ -1,7 +1,9 @@
 param(
     [switch]$NoAdmin,
     [switch]$Lite,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [ValidateSet('None', 'AutoInject', 'NoInject')]
+    [string]$NativeVariant = 'None'
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +16,10 @@ if (-not (Test-Path $Py)) {
     throw "Virtual environment not found at $Py. Create it with: py -3.12 -m venv .venv"
 }
 
-$Name = if ($Lite) { "PetitPad-Lite" } else { "PetitPad" }
+$Name = if ($NativeVariant -eq 'AutoInject') { "PetitPad-AutoInject" }
+        elseif ($NativeVariant -eq 'NoInject') { "PetitPad-NoInject" }
+        elseif ($Lite) { "PetitPad-Lite" }
+        else { "PetitPad" }
 $BuildDir = Join-Path $Root ("build\windows\" + [guid]::NewGuid().ToString("N"))
 $StageDir = Join-Path $BuildDir "source"
 $StagePackage = Join-Path $StageDir "gamepad"
@@ -23,7 +28,15 @@ New-Item -ItemType Directory -Force -Path $StagePackage, $BuildOutput | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $Root "gamepad") -File -Filter "*.py" | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $StagePackage
 }
-Copy-Item -LiteralPath (Join-Path $Root "petitpad_entry.py") -Destination $StageDir
+$EntryName = switch ($NativeVariant) {
+    'AutoInject' { 'petitpad_autoinject_entry.py' }
+    'NoInject' { 'petitpad_noinject_entry.py' }
+    default { 'petitpad_entry.py' }
+}
+Copy-Item -LiteralPath (Join-Path $Root $EntryName) -Destination (Join-Path $StageDir "petitpad_entry.py")
+if ($NativeVariant -eq 'AutoInject') {
+    Copy-Item -LiteralPath (Join-Path $Root "petitpad_native_launcher.py") -Destination $StageDir
+}
 if ($Lite) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "menu_navigation_stub.py") `
         -Destination (Join-Path $StagePackage "menu_navigation.py") -Force
@@ -44,15 +57,19 @@ $pyiArgs = @(
 )
 
 & (Join-Path $PSScriptRoot "build_haptic_native.ps1")
-& (Join-Path $PSScriptRoot "build_hud_native.ps1")
 $pyiArgs += @("--add-binary", ((Join-Path $Root "build\haptics\PetitAudio.dll") + ";."))
-$pyiArgs += @("--add-binary", ((Join-Path $Root "build\hud\PetitHud.dll") + ";."))
 $pyiArgs += @("--add-data", ((Join-Path $Root "assets\haptics") + ";assets/haptics"))
-$pyiArgs += @("--add-data", ((Join-Path $Root "assets\glyphs") + ";assets/glyphs"))
-$pyiArgs += @("--add-data", ((Join-Path $Root "assets\ui_templates") + ";assets/ui_templates"))
-$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js", "feedback.js", "feedback.css", "hud.js", "hud.css")
+$UiFiles = @("index.html", "workbench.css", "workbench-api.js", "workbench.js", "feedback.js", "feedback.css")
 foreach ($UiFile in $UiFiles) {
     $pyiArgs += @("--add-data", ((Join-Path $Root "ui\$UiFile") + ";ui"))
+}
+
+if ($NativeVariant -eq 'AutoInject') {
+    $Payload = Join-Path $Root "native-gamepad-prototype\GamepadInject\publish-selfcontained"
+    if (!(Test-Path -LiteralPath $Payload)) {
+        throw "Native payload not found: $Payload. Run scripts\build_native_gamepad.ps1 first."
+    }
+    $pyiArgs += @("--add-data", ($Payload + ";native"))
 }
 
 if (-not $NoAdmin) {
@@ -78,5 +95,8 @@ if ($LASTEXITCODE -ne 0) { throw "Bundle verification failed: $BuiltExe" }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $ExePath = Join-Path $OutputDirectory "$Name.exe"
 Copy-Item -LiteralPath $BuiltExe -Destination $ExePath -Force
+if (Test-Path -LiteralPath $BuildDir) {
+    Remove-Item -LiteralPath $BuildDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 $Info = Get-Item $ExePath
 Write-Host ("[PetitPad] Built: {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB))

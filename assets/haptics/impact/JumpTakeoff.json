@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "JumpTakeoff",
+  "name": "起跳 / 翻越",
+  "group": "impact",
+  "track": "Impact",
+  "enabled": true,
+  "priority": 65,
+  "cooldown": 350,
+  "wave": "sweep",
+  "hz": 72,
+  "endHz": 158,
+  "ms": 95,
+  "left": 0.42,
+  "right": 0.48,
+  "attack": 4,
+  "decay": 28,
+  "sustain": 0.45,
+  "release": 25,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

@@ -50,6 +50,8 @@ class Voice:
 class Mixer:
     def __init__(self, signal):
         self.signal = signal
+        self.bg_limit_hits = 0
+        self.voice_limit_hits = 0
         self.clear()
 
     def clear(self):
@@ -57,7 +59,9 @@ class Mixer:
         self.cooldown = {}
         self.alternate = False
         self.since = None
-        self.blocked = self.duck = self.last_active = 0
+        self.voice_since = None
+        self.blocked = self.bg_blocked = self.voice_blocked = 0
+        self.duck = self.last_active = self.voice_last_active = 0
         self.quiet_until = 0
         if self.signal:
             self.signal.clear()
@@ -127,7 +131,7 @@ class Mixer:
                         force = output_gain(cfg, side) * min(1, cfg["gain"] * 2) * effect["gain"]
                         if spec["mode"] == "dynamic":
                             force *= .25 + .75 * abs(math.sin(math.pi * voice.position / (48 * p[2])))
-                        impact = effect["id"] == "TreeChop" and side == "r2" and spec["mode"] == "vibration"
+                        impact = effect["id"] in ("TreeChop", "MiningHit") and side == "r2" and spec["mode"] == "vibration"
                         if impact and (voice.position >= 300 * 48 or now - voice.started >= .3):
                             blocks[side] = OFF
                         else:
@@ -141,7 +145,7 @@ class Mixer:
         # keyboard movement where no stick input is available.
         if bed and s and (moving or s.metrics[67] > .0001):
             bed *= action_gain(cfg, cfg["effects"]["Footstep"])
-        if now < self.quiet_until:
+        if now < self.quiet_until or now < self.bg_blocked:
             bed = 0
         elif now < self.duck:
             bed *= .08
@@ -153,17 +157,37 @@ class Mixer:
             left, right = s.peak
         else:
             left, right = min(.45, left * cfg["gain"]) * lg, min(.45, right * cfg["gain"]) * rg
-        if max(left, right) > .012 or any(b != OFF for b in blocks.values()):
+        has_voice = bool(self.voices)
+        voice_trigger = any(b != OFF for b in blocks.values())
+        # Separate runaway continuous voice protection from continuous background
+        # cooldown so a 6 s ambient/footstep rumble never silences discrete hits.
+        if (has_voice and max(left, right) > .012) or voice_trigger:
+            self.voice_last_active = now
+            if self.voice_since is None:
+                self.voice_since = now
+            elif now - self.voice_since >= 6:
+                self.voice_blocked = now + 1
+                self.voice_since = None
+                self.voices.clear()
+                self.voice_limit_hits += 1
+        elif now - self.voice_last_active >= .05:
+            self.voice_since = None
+        if max(left, right) > .012 or voice_trigger:
             self.last_active = now
             if self.since is None:
                 self.since = now
             elif now - self.since >= 6:
-                self.blocked = now + 1
+                self.bg_blocked = now + 1
+                self.blocked = self.bg_blocked
                 self.since = None
-                self.voices.clear()
+                self.bg_limit_hits += 1
+                if not has_voice and not voice_trigger:
+                    if s:
+                        c.memset(s.block, 0, c.sizeof(s.block))
+                    return Output(audio=hd)
         elif now - self.last_active >= .05:
             self.since = None
-        if now < self.blocked:
+        if now < self.voice_blocked:
             if s:
                 c.memset(s.block, 0, c.sizeof(s.block))
             return Output(audio=hd)

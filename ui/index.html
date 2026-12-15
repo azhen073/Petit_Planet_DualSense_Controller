@@ -8,77 +8,104 @@
 </head>
 <body>
 <div class="shell" id="shell">
-  <!-- 左栏白蓝导航轨 -->
+  <!-- 左栏 Muse 风格白蓝线稿导航轨 -->
   <nav class="rail" aria-label="工作台导航">
-    <div class="rail-brand" aria-hidden="true" title="PetitPad">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M6.5 8h11a4 4 0 0 1 3.9 3.2l.8 4.4a2.8 2.8 0 0 1-4.8 2.4l-1.5-1.5H8.1l-1.5 1.5a2.8 2.8 0 0 1-4.8-2.4l.8-4.4A4 4 0 0 1 6.5 8Z"/>
-        <path d="M7.5 11.5v3M6 13h3"/>
-        <circle cx="15.5" cy="12" r=".9" fill="currentColor" stroke="none"/>
-        <circle cx="17.5" cy="14" r=".9" fill="currentColor" stroke="none"/>
+    <div class="rail-brand" aria-label="PetitPad">
+      <svg class="ico ico-brand" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path class="ico-body" d="M6.5 8h11a4 4 0 0 1 3.9 3.2l.8 4.4a2.8 2.8 0 0 1-4.8 2.4l-1.5-1.5H8.1l-1.5 1.5a2.8 2.8 0 0 1-4.8-2.4l.8-4.4A4 4 0 0 1 6.5 8Z"/>
+        <path class="ico-dpad" d="M7.5 11.5v3M6 13h3"/>
+        <g class="ico-dots">
+          <circle cx="15.5" cy="12" r=".95" fill="currentColor" stroke="none"/>
+          <circle cx="17.5" cy="14" r=".95" fill="currentColor" stroke="none"/>
+        </g>
       </svg>
+      <span class="rail-tip" aria-hidden="true">PetitPad 工作台</span>
     </div>
 
     <div class="rail-group">
-      <button type="button" class="rail-btn active" data-rail="stage" title="手柄实时视图" aria-label="手柄实时视图">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M7.5 7h9a4.5 4.5 0 0 1 4.4 3.6l1 5.2a3 3 0 0 1-5.1 2.7l-1.6-1.7H8.8l-1.6 1.7A3 3 0 0 1 2.1 15.8l1-5.2A4.5 4.5 0 0 1 7.5 7Z"/>
-          <path d="M7 11v3M5.5 12.5h3"/><circle cx="16.3" cy="11.6" r=".85" fill="currentColor" stroke="none"/><circle cx="18.1" cy="13.4" r=".85" fill="currentColor" stroke="none"/>
+      <button type="button" class="rail-btn active" data-rail="stage" aria-label="手柄实时视图">
+        <svg class="ico ico-stage" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="ico-body" d="M7.5 7h9a4.5 4.5 0 0 1 4.4 3.6l1 5.2a3 3 0 0 1-5.1 2.7l-1.6-1.7H8.8l-1.6 1.7A3 3 0 0 1 2.1 15.8l1-5.2A4.5 4.5 0 0 1 7.5 7Z"/>
+          <path class="ico-dpad" d="M7 11v3M5.5 12.5h3"/>
+          <g class="ico-dots">
+            <circle cx="16.3" cy="11.6" r=".85" fill="currentColor" stroke="none"/>
+            <circle cx="18.1" cy="13.4" r=".85" fill="currentColor" stroke="none"/>
+          </g>
         </svg>
-        <span>手柄</span>
+        <span class="rail-tip" aria-hidden="true">手柄实时视图</span>
       </button>
-      <button type="button" class="rail-btn" data-rail="bindings" title="自定义按键与组合键" aria-label="自定义按键与组合键">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3.5" y="4" width="17" height="16" rx="3.5"/><path d="M8 9h8M8 13h8M8 17h5"/>
+      <button type="button" class="rail-btn" data-rail="bindings" aria-label="自定义按键与组合键">
+        <svg class="ico ico-bindings" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.5" y="4" width="17" height="16" rx="3.5"/>
+          <path class="ico-line-1" d="M7.8 9h8.4"/>
+          <path class="ico-line-2" d="M7.8 12.6h8.4"/>
+          <path class="ico-line-3" d="M7.8 16.2h5.2"/>
         </svg>
-        <span>键位</span>
+        <span class="rail-tip" aria-hidden="true">按键映射</span>
       </button>
-      <button type="button" class="rail-btn" data-rail="telemetry" title="摇杆遥测与手感调校" aria-label="摇杆遥测与手感调校">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 14h4l2.5-6 3 11 2.5-5H20"/>
+      <button type="button" class="rail-btn" data-rail="telemetry" aria-label="摇杆遥测与手感调校">
+        <svg class="ico ico-telemetry" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="ico-pulse-bg" d="M3.5 13.5h4l2.4-6.2 3.1 10.7 2.5-4.5h5"/>
+          <path class="ico-pulse" pathLength="100" d="M3.5 13.5h4l2.4-6.2 3.1 10.7 2.5-4.5h5"/>
         </svg>
-        <span>手感</span>
+        <span class="rail-tip" aria-hidden="true">摇杆与手感</span>
       </button>
-      <button type="button" class="rail-btn" data-rail="devices" title="设备扫描与诊断" aria-label="设备扫描与诊断">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="6.5"/><path d="m19.5 19.5-3.6-3.6"/>
+      <button type="button" class="rail-btn" data-rail="devices" aria-label="设备扫描与诊断">
+        <svg class="ico ico-devices" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <g class="ico-lens">
+            <circle cx="10.8" cy="10.8" r="6.3"/>
+            <path class="ico-glint" d="M8.4 8.6a3.4 3.4 0 0 1 3.2-1.1"/>
+          </g>
+          <path class="ico-handle" d="m19.8 19.8-4.1-4.1"/>
         </svg>
-        <span>诊断</span>
+        <span class="rail-tip" aria-hidden="true">设备诊断</span>
       </button>
-      <button type="button" class="rail-btn" data-rail="rumble" title="发送震动测试" aria-label="发送震动测试">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="8.5" y="5.5" width="7" height="13" rx="2.2"/>
-          <path d="M5.2 8.5c-1.2 1.9-1.2 5.1 0 7M18.8 8.5c1.2 1.9 1.2 5.1 0 7"/>
+      <button type="button" class="rail-btn" data-rail="rumble" aria-label="发送震动测试">
+        <svg class="ico ico-rumble" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect class="ico-core" x="8.5" y="5.5" width="7" height="13" rx="2.3"/>
+          <path class="ico-wave-l" d="M5.4 8.5c-1.2 1.9-1.2 5.1 0 7"/>
+          <path class="ico-wave-l2" d="M3 6.8c-1.5 2.8-1.5 7.6 0 10.4"/>
+          <path class="ico-wave-r" d="M18.6 8.5c1.2 1.9 1.2 5.1 0 7"/>
+          <path class="ico-wave-r2" d="M21 6.8c1.5 2.8 1.5 7.6 0 10.4"/>
         </svg>
-        <span>震动</span>
+        <span class="rail-tip" aria-hidden="true">震动测试</span>
       </button>
-      <button type="button" class="rail-btn" data-rail="cycle" title="切换手柄类型预览" aria-label="切换手柄类型预览">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
-          <path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+      <button type="button" class="rail-btn" data-rail="cycle" aria-label="切换手柄类型预览">
+        <svg class="ico ico-cycle" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <g class="ico-arr-top">
+            <path d="M17 3.5l3.5 3.5L17 10.5"/>
+            <path d="M3.5 11V9.5A3.5 3.5 0 0 1 7 6h13.5"/>
+          </g>
+          <g class="ico-arr-bot">
+            <path d="M7 20.5L3.5 17 7 13.5"/>
+            <path d="M20.5 13v1.5A3.5 3.5 0 0 1 17 18H3.5"/>
+          </g>
         </svg>
-        <span>切换</span>
+        <span class="rail-tip" aria-hidden="true">切换手柄预览</span>
       </button>
     </div>
 
     <div class="rail-group rail-footer">
-      <button type="button" class="rail-btn rail-util" id="railRescan" title="刷新设备列表" aria-label="刷新设备列表">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/>
+      <button type="button" class="rail-btn rail-util" id="railRescan" aria-label="刷新设备列表">
+        <svg class="ico ico-rescan" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20.5 12a8.5 8.5 0 1 1-2.5-6.02"/>
+          <path d="M20.5 4.2v4.8h-4.8"/>
         </svg>
-        <span>刷新</span>
+        <span class="rail-tip" aria-hidden="true">刷新设备</span>
       </button>
-      <button type="button" class="rail-btn rail-util" id="railToggleInsp" title="展开或收起右侧栏" aria-label="展开或收起右侧栏">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/>
+      <button type="button" class="rail-btn rail-util" id="railToggleInsp" aria-label="展开或收起右侧栏">
+        <svg class="ico ico-insp" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3.2" y="4.2" width="17.6" height="15.6" rx="2.8"/>
+          <path class="ico-pane-div" d="M14.8 4.2v15.6"/>
         </svg>
-        <span>侧栏</span>
+        <span class="rail-tip" aria-hidden="true">展开 / 收起侧栏</span>
       </button>
-      <button type="button" class="rail-btn rail-util rail-danger" id="railShutdown" title="退出 PetitPad 后台服务" aria-label="退出 PetitPad 后台服务" hidden>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 3v8.5M18.1 6.8a8.5 8.5 0 1 1-12.2 0"/>
+      <button type="button" class="rail-btn rail-util rail-danger" id="railShutdown" aria-label="退出 PetitPad 后台服务" hidden>
+        <svg class="ico ico-power" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="ico-stem" d="M12 3.2v8"/>
+          <path class="ico-arc" d="M17.8 6.8a8.2 8.2 0 1 1-11.6 0"/>
         </svg>
-        <span>退出</span>
+        <span class="rail-tip" aria-hidden="true">退出后台服务</span>
       </button>
     </div>
   </nav>
@@ -170,7 +197,7 @@
 
       <div class="bottom-capsule">
         <button type="button" class="cap-icon-btn" id="capRescan" title="扫描新接入的手柄" aria-label="扫描新接入的手柄">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/>
           </svg>
         </button>
@@ -178,7 +205,7 @@
         <div class="seg" id="seg" role="tablist" aria-label="手柄布局类型"></div>
 
         <button type="button" class="cap-icon-btn" id="capRumble" title="发送震动脉冲" aria-label="发送震动脉冲">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="8.5" y="6" width="7" height="12" rx="2.2"/>
             <path d="M5.5 8.5c-1.2 1.8-1.2 5.2 0 7M2.8 6.5c-1.8 2.9-1.8 8.1 0 11M18.5 8.5c1.2 1.8 1.2 5.2 0 7M21.2 6.5c1.8 2.9 1.8 8.1 0 11"/>
           </svg>

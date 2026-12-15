@@ -64,58 +64,219 @@ button,input,select{font:inherit;color:inherit;caret-color:var(--sky-strong)}
   min-height:100vh;
   height:100vh;
   display:grid;
-  grid-template-columns:68px minmax(0,1fr) 356px;
+  grid-template-columns:72px minmax(0,1fr) 356px;
   background:var(--bg);
   overflow:hidden;
 }
-.shell.inspector-closed{grid-template-columns:68px minmax(0,1fr) 0px}
+.shell.inspector-closed{grid-template-columns:72px minmax(0,1fr) 0px}
 .shell.inspector-closed .inspector{opacity:0;pointer-events:none;border-left-color:transparent}
 
-/* ---------- 左栏浅蓝图标轨 ---------- */
+/* ---------- 左栏 Muse 风格白蓝线稿导航轨 + 蓝白渐变滑出提示 ---------- */
 .rail{
+  position:relative;
   background:var(--rail-bg);
   border-right:1px solid var(--line);
   display:flex;
   flex-direction:column;
   align-items:center;
   justify-content:space-between;
-  padding:12px 8px 12px;
-  gap:8px;
-  z-index:5;
+  padding:14px 10px;
+  gap:10px;
+  z-index:30;
+  overflow:visible;
 }
 .rail-brand{
-  width:38px;height:38px;border-radius:12px;
-  background:linear-gradient(145deg,#2B82FF 0%,#1660D6 100%);
+  position:relative;
+  width:46px;height:46px;border-radius:14px;
+  background:linear-gradient(145deg,#3A8DFF 0%,#1660D6 100%);
   color:#FFFFFF;display:grid;place-items:center;
-  box-shadow:0 4px 12px rgba(22,96,214,.24);
+  box-shadow:0 5px 14px rgba(22,96,214,.24);
   flex:none;
+  transition:transform 200ms var(--ease-out),box-shadow 200ms var(--ease-out);
 }
-.rail-group{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%}
-.rail-footer{padding-top:8px;border-top:1px solid var(--line-2)}
+.rail-group{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%}
+.rail-footer{padding-top:10px;border-top:1px solid var(--line-2)}
 
 .rail-btn{
   position:relative;
-  width:52px;min-height:42px;padding:5px 4px;border-radius:11px;border:1px solid transparent;
+  width:48px;height:48px;padding:0;border-radius:14px;border:1px solid transparent;
   background:transparent;color:var(--ink-2);
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  display:grid;place-items:center;
   cursor:pointer;
-  transition:background-color 160ms ease,color 160ms ease,border-color 160ms ease,box-shadow 180ms var(--ease-out),transform 140ms var(--ease-out);
+  transition:background-color 160ms ease,color 160ms ease,border-color 160ms ease,box-shadow 200ms var(--ease-out),transform 160ms var(--ease-out);
 }
-.rail-btn span{font-size:11px;font-weight:600;line-height:1;letter-spacing:.01em}
-.rail-btn svg{display:block;transition:transform 180ms var(--ease-out)}
-.rail-btn:active{transform:scale(0.94)}
+.rail-btn::before{
+  content:"";position:absolute;left:-12px;top:50%;width:4px;height:22px;border-radius:0 4px 4px 0;
+  background:linear-gradient(180deg,#3A8DFF 0%,#1660D6 100%);
+  opacity:0;transform:translateY(-50%) scaleY(0.35);
+  transition:opacity 180ms var(--ease-out),transform 200ms var(--ease-out);
+  pointer-events:none;
+}
+.rail-btn:active{transform:scale(0.92)}
 .rail-btn.active{
   background:var(--surface);color:var(--sky-strong);
   border-color:var(--line-2);
   box-shadow:var(--shadow-sm);
 }
-.rail-btn.rail-util{min-height:40px;color:var(--ink-3)}
-.rail-btn.rail-danger{margin-top:4px;color:var(--ink-3)}
+.rail-btn.active::before{opacity:1;transform:translateY(-50%) scaleY(1)}
+.rail-btn.rail-util{width:46px;height:46px;border-radius:13px;color:var(--ink-3)}
+.rail-btn.rail-danger{margin-top:2px;color:var(--ink-3)}
+
+/* Muse 风格多部件线稿微动效 */
+.rail .ico{display:block;overflow:visible;transition:transform 220ms var(--ease-out)}
+.rail .ico path,.rail .ico rect,.rail .ico circle,.rail .ico line,.rail .ico g{
+  transform-box:fill-box;
+  transform-origin:center;
+  transition:transform 240ms var(--ease-out),opacity 180ms ease;
+}
+.rail .ico-telemetry .ico-pulse-bg{opacity:.3}
+.rail .ico-telemetry .ico-pulse{
+  stroke-dasharray:100;
+  stroke-dashoffset:0;
+  transition:stroke-dashoffset 420ms var(--ease-out);
+}
+.rail .ico-devices .ico-glint{opacity:0;transform:scale(0.8)}
+.rail .ico-rumble .ico-wave-l2,.rail .ico-rumble .ico-wave-r2{opacity:.42}
+.rail .ico-haptics .w1{transition-delay:0ms}
+.rail .ico-haptics .w2{transition-delay:25ms}
+.rail .ico-haptics .w3{transition-delay:50ms}
+.rail .ico-haptics .w4{transition-delay:75ms}
+.rail .ico-haptics .w5{transition-delay:100ms}
+.rail .ico-bindings .ico-line-1{transition-delay:0ms}
+.rail .ico-bindings .ico-line-2{transition-delay:30ms}
+.rail .ico-bindings .ico-line-3{transition-delay:60ms}
+
+/* 蓝白渐变轻盈提示框：从左向右滑出展开 */
+.rail-tip{
+  position:absolute;
+  left:calc(100% + 13px);
+  top:50%;
+  padding:7px 14px;
+  border-radius:11px;
+  background:linear-gradient(135deg,#FFFFFF 0%,#EDF5FF 55%,#D7E9FF 100%);
+  color:#104AB0;
+  font-size:12.5px;
+  font-weight:650;
+  line-height:1.25;
+  letter-spacing:.01em;
+  white-space:nowrap;
+  border:1px solid #BCD7FC;
+  box-shadow:0 8px 22px rgba(22,96,214,.14),0 1px 3px rgba(22,96,214,.08);
+  pointer-events:none;
+  user-select:none;
+  z-index:40;
+  opacity:0;
+  transform-origin:left center;
+  transform:translate3d(-18px,-50%,0) scale(0.95);
+  clip-path:inset(-20px 100% -20px -14px);
+  transition:opacity 140ms ease,transform 170ms var(--ease-out),clip-path 170ms var(--ease-out);
+}
+.rail-tip::before{
+  content:"";
+  position:absolute;
+  right:100%;
+  top:50%;
+  width:8px;height:8px;
+  background:#FFFFFF;
+  border-left:1px solid #BCD7FC;
+  border-bottom:1px solid #BCD7FC;
+  border-radius:1.5px;
+  transform:translate(4px,-50%) rotate(45deg);
+}
+.rail-btn.rail-danger .rail-tip{
+  background:linear-gradient(135deg,#FFFFFF 0%,#FFF1F3 60%,#FFE0E5 100%);
+  color:var(--danger);
+  border-color:#F4BDC5;
+  box-shadow:0 8px 20px rgba(194,37,54,.14);
+}
+.rail-btn.rail-danger .rail-tip::before{
+  background:#FFFFFF;
+  border-left-color:#F4BDC5;
+  border-bottom-color:#F4BDC5;
+}
+
+.rail-btn:focus-visible{z-index:32}
+.rail-btn:focus-visible .rail-tip{
+  opacity:1;
+  transform:translate3d(0,-50%,0) scale(1);
+  clip-path:inset(-20px -24px -20px -14px);
+  transition:opacity 170ms var(--ease-out),transform 230ms var(--ease-out),clip-path 230ms var(--ease-out);
+}
+
 @media (hover: hover) and (pointer: fine){
-  .rail-btn:not(.active):hover{background:rgba(255,255,255,.72);color:var(--sky-strong);transform:translateY(-1px)}
-  .rail-btn:hover svg{transform:translateY(-1px) scale(1.05)}
-  .rail-btn.rail-util#railRescan:hover svg{transform:rotate(45deg)}
-  .rail-btn.rail-danger:hover{background:var(--danger-bg);color:var(--danger);border-color:var(--danger-line)}
+  .rail-brand:hover{transform:translateY(-1px) scale(1.04);box-shadow:0 8px 20px rgba(22,96,214,.3)}
+  .rail-brand:hover .ico-brand .ico-dpad{transform:scale(1.16)}
+  .rail-brand:hover .ico-brand .ico-dots{transform:translateY(-0.8px) scale(1.15)}
+  .rail-brand:hover .rail-tip{
+    opacity:1;
+    transform:translate3d(0,-50%,0) scale(1);
+    clip-path:inset(-20px -24px -20px -14px);
+    transition:opacity 170ms var(--ease-out),transform 230ms var(--ease-out),clip-path 230ms var(--ease-out);
+  }
+
+  .rail-btn:hover{z-index:32}
+  .rail-btn:not(.active):not(.rail-danger):hover{
+    background:rgba(255,255,255,.94);color:var(--sky-strong);
+    border-color:#C2DCFC;box-shadow:0 6px 16px rgba(22,96,214,.13);
+    transform:translateY(-1px);
+  }
+  .rail-btn.active:hover{
+    border-color:#9AC3FA;box-shadow:0 6px 18px rgba(22,96,214,.17);
+    transform:translateY(-1px);
+  }
+
+  /* 逐个线稿图标的精细部件动画 */
+  .rail-btn:hover .ico-stage{transform:rotate(-4deg) scale(1.06)}
+  .rail-btn:hover .ico-stage .ico-dpad{transform:translateY(-0.8px) scale(1.12)}
+  .rail-btn:hover .ico-stage .ico-dots{transform:scale(1.18)}
+
+  .rail-btn:hover .ico-bindings{transform:scale(1.06)}
+  .rail-btn:hover .ico-bindings .ico-line-1{transform:translateX(1.2px)}
+  .rail-btn:hover .ico-bindings .ico-line-2{transform:translateX(1.6px)}
+  .rail-btn:hover .ico-bindings .ico-line-3{transform:translateX(2.1px)}
+
+  .rail-btn:hover .ico-telemetry{transform:scale(1.06)}
+  .rail-btn:hover .ico-telemetry .ico-pulse{animation:ico-trace 480ms var(--ease-out)}
+
+  .rail-btn:hover .ico-devices .ico-lens{transform:translate(-0.7px,-0.7px) scale(1.08)}
+  .rail-btn:hover .ico-devices .ico-glint{opacity:1;transform:scale(1)}
+  .rail-btn:hover .ico-devices .ico-handle{transform:translate(0.7px,0.7px)}
+
+  .rail-btn:hover .ico-haptics .w1{transform:scaleY(1.38)}
+  .rail-btn:hover .ico-haptics .w2{transform:scaleY(0.74)}
+  .rail-btn:hover .ico-haptics .w3{transform:scaleY(1.15)}
+  .rail-btn:hover .ico-haptics .w4{transform:scaleY(1.28)}
+  .rail-btn:hover .ico-haptics .w5{transform:scaleY(0.76)}
+
+  .rail-btn:hover .ico-rumble .ico-core{transform:rotate(-5deg) scale(1.04)}
+  .rail-btn:hover .ico-rumble .ico-wave-l{transform:translateX(-1.4px) scale(1.05)}
+  .rail-btn:hover .ico-rumble .ico-wave-l2{opacity:.9;transform:translateX(-2.2px) scale(1.08)}
+  .rail-btn:hover .ico-rumble .ico-wave-r{transform:translateX(1.4px) scale(1.05)}
+  .rail-btn:hover .ico-rumble .ico-wave-r2{opacity:.9;transform:translateX(2.2px) scale(1.08)}
+
+  .rail-btn:hover .ico-cycle .ico-arr-top{transform:translateX(1.8px)}
+  .rail-btn:hover .ico-cycle .ico-arr-bot{transform:translateX(-1.8px)}
+
+  .rail-btn:hover .ico-rescan{transform:rotate(180deg) scale(1.06);transition-duration:300ms}
+  .rail-btn:hover .ico-insp .ico-pane-div{transform:translateX(-2.4px)}
+
+  .rail-btn.rail-danger:hover{
+    background:var(--danger-bg);color:var(--danger);border-color:var(--danger-line);
+    box-shadow:0 6px 16px rgba(194,37,54,.14);transform:translateY(-1px);
+  }
+  .rail-btn.rail-danger:hover .ico-power .ico-stem{transform:translateY(-1.8px)}
+  .rail-btn.rail-danger:hover .ico-power .ico-arc{transform:scale(1.05)}
+
+  .rail-btn:hover .rail-tip{
+    opacity:1;
+    transform:translate3d(0,-50%,0) scale(1);
+    clip-path:inset(-20px -24px -20px -14px);
+    transition:opacity 170ms var(--ease-out),transform 230ms var(--ease-out),clip-path 230ms var(--ease-out);
+  }
+}
+@keyframes ico-trace{
+  0%{stroke-dashoffset:100}
+  100%{stroke-dashoffset:0}
 }
 
 /* ---------- 中栏主舞台 ---------- */
@@ -298,16 +459,16 @@ button,input,select{font:inherit;color:inherit;caret-color:var(--sky-strong)}
   display:flex;align-items:center;justify-content:space-between;gap:6px;
 }
 .cap-icon-btn{
-  width:38px;height:38px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink-2);
+  width:40px;height:40px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink-2);
   display:grid;place-items:center;flex:none;cursor:pointer;
-  transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,transform 130ms var(--ease-out);
+  transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease,box-shadow 180ms var(--ease-out),transform 140ms var(--ease-out);
 }
-.cap-icon-btn svg{transition:transform 180ms var(--ease-out)}
-.cap-icon-btn:active{transform:scale(0.92)}
+.cap-icon-btn svg{transition:transform 220ms var(--ease-out)}
+.cap-icon-btn:active{transform:scale(0.91)}
 @media (hover: hover) and (pointer: fine){
-  .cap-icon-btn:hover{background:var(--sky-soft);color:var(--sky-strong);border-color:var(--line-2)}
-  #capRescan:hover svg{transform:rotate(45deg)}
-  #capRumble:hover svg{transform:scale(1.1)}
+  .cap-icon-btn:hover{background:var(--sky-soft);color:var(--sky-strong);border-color:#BCD6FB;box-shadow:0 4px 12px rgba(22,96,214,.14);transform:translateY(-1px) scale(1.04)}
+  #capRescan:hover svg{transform:rotate(135deg) scale(1.08);transition-duration:260ms}
+  #capRumble:hover svg{transform:scale(1.14) rotate(-6deg)}
 }
 
 /* 带平滑滑动高亮条的控制器型号分段控件 */
@@ -730,7 +891,9 @@ input[type="range"]:active::-webkit-slider-thumb{transform:scale(0.95);backgroun
   .rail-brand{display:none}
   .rail-group{flex-direction:row;width:auto;gap:4px}
   .rail-footer{padding-top:0;padding-left:8px;border-top:none;border-left:1px solid var(--line-2)}
-  .rail-btn{width:auto;min-width:44px;min-height:38px;padding:4px 8px;flex-direction:row;gap:5px}
+  .rail-btn{width:42px;height:42px;min-width:42px;padding:0;border-radius:12px}
+  .rail-btn.rail-util{width:40px;height:40px;min-width:40px}
+  .rail-btn::before,.rail-tip{display:none}
   .rail-btn.rail-danger{margin-top:0}
   .canvas{height:auto;overflow:visible}
   .canvas-scroll{overflow:visible;padding:6px 14px 10px}
@@ -744,8 +907,8 @@ input[type="range"]:active::-webkit-slider-thumb{transform:scale(0.95);backgroun
   .rail{padding:6px 8px;gap:4px;justify-content:space-between}
   .rail-group{gap:2px}
   .rail-footer{padding-left:6px}
-  .rail-btn{min-width:32px;min-height:34px;padding:4px;border-radius:9px}
-  .rail-btn span{display:none}
+  .rail-btn{width:38px;height:38px;min-width:38px;padding:0;border-radius:10px}
+  .rail-btn.rail-util{width:36px;height:36px;min-width:36px}
   .float-top{padding:10px 14px 4px}
   .center-stamp{display:none}
   .float-pill{height:34px;padding:0 11px;font-size:12px}
@@ -761,11 +924,15 @@ input[type="range"]:active::-webkit-slider-thumb{transform:scale(0.95);backgroun
   .dot.on::after{animation:none;opacity:0}
   .tab-pane.active,.capture-box{animation:none}
   .btn-primary::after{display:none}
-  .rail-btn,.float-pill,.tp-mode-btn,.dashed-action,.sky-pill,.cap-icon-btn,
+  .rail-brand,.rail-brand svg,.rail-btn,.rail-btn::before,.rail .ico,
+  .rail .ico path,.rail .ico rect,.rail .ico circle,.rail .ico line,.rail .ico g,.rail-tip,
+  .float-pill,.tp-mode-btn,.dashed-action,.sky-pill,.cap-icon-btn,
   .seg-indicator,.seg button,.avatar-edit,.close-btn,.insp-tabs-slider,.insp-tab,
   .btn-primary,.btn-ghost,.action-row,.dev-item,.padwrap svg,.padwrap .ring,
   .check-row input[type="checkbox"]::after,input[type="range"]::-webkit-slider-thumb,
   .fold-note summary::after,.qa-arrow{
     transition-duration:1ms !important;
   }
+  .rail-btn:hover .ico-telemetry .ico-pulse{animation:none}
+  .rail-tip{clip-path:none !important;transform:translate3d(0,-50%,0) scale(1)}
 }

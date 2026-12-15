@@ -6,9 +6,8 @@
   button.type = "button";
   button.id = "feedback-open";
   button.className = "rail-btn";
-  button.title = "触觉反馈";
   button.setAttribute("aria-label", "触觉反馈");
-  button.innerHTML = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M2 8v4m5-8v12m5-15v18m5-14v10m5-7v4"/></svg><span>触觉</span>';
+  button.innerHTML = '<svg class="ico ico-haptics" aria-hidden="true" width="25" height="25" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line class="w1" x1="3" y1="7.5" x2="3" y2="12.5"/><line class="w2" x1="7.5" y1="4.5" x2="7.5" y2="15.5"/><line class="w3" x1="12" y1="2.2" x2="12" y2="17.8"/><line class="w4" x1="16.5" y1="5" x2="16.5" y2="15"/><line class="w5" x1="21" y1="7.5" x2="21" y2="12.5"/></svg><span class="rail-tip" aria-hidden="true">触觉反馈</span>';
   rail.querySelector('[data-rail="rumble"]').before(button);
 
   const panel = document.createElement("main");
@@ -22,7 +21,7 @@
   const pageOrder = [4, 0, 1, 2, 3];
   const tracks = {Movement:"移动", Interaction:"交互", Impact:"冲击", Environment:"环境", Interface:"界面", Trigger:"扳机"};
   const groups = {movement:"移动与脚步", collection:"采集与工具", farming:"种植与浇水", building:"建造与拆除", fishing:"钓鱼", impact:"碰撞与落地", interface:"界面交互", environment:"环境触觉"};
-  let cfg, state, samples, timer, page = 4, selection = "TreeChop", dirty = false, busy = false, waveSeq = 0;
+  let cfg, state, samples, timer, page = 4, selection = "TreeChop", dirty = false, busy = false, waveSeq = 0, lastCaps = "";
 
   const api = async (op, body = {}) => {
     const data = await workbenchApi.post("/api/feedback/" + op, body);
@@ -141,11 +140,13 @@
       line.querySelectorAll("select, [type=range]").forEach(el => el.disabled = blocked || !effect.enabled);
       line.classList.toggle("is-muted", blocked || !effect.enabled || silent);
     });
+    const noTriggers = !!(state && state.usb && state.supportsTriggers === false);
     $('[data-op="rumble"]').disabled = !active.left && !active.right;
-    for(const id of ["l2","r2"]) $(`[data-op="${id}"]`).disabled = !active[id];
-    $("#fb-quick-hint").textContent = !cfg.enabled ? "自动反馈已关闭，仍可手动测试。" :
+    for(const id of ["l2","r2"]) $(`[data-op="${id}"]`).disabled = noTriggers || !active[id];
+    const capNote = noTriggers ? " 当前手柄支持双握把震动，自适应扳机仅 USB DualSense 可用。" : "";
+    $("#fb-quick-hint").textContent = (!cfg.enabled ? "自动反馈已关闭，仍可手动测试。" :
       muted.length ? "请检查已静音的分轨或预设（" + muted.join("、") + "）。" :
-      "调整后点「保存设置」生效。关闭开关会保留原来的强度。";
+      "调整后点「保存设置」生效。关闭开关会保留原来的强度。") + capNote;
   }
 
   function home(){
@@ -245,7 +246,7 @@
   }
 
   function triggers(){
-    return `<section>${control("triggers", "启用自适应扳机")}<p>阻力上限 4 档。R2 振动第 4 档在砍树时会加重前 200 毫秒。请在「波形与情境」试听砍树。单侧测试持续 2 秒，可随时复位。</p></section>
+    return `<section>${control("triggers", "启用自适应扳机")}<p id="fb-trig-note">阻力上限 4 档。R2 振动第 4 档在砍树与采矿时会加重前 200 毫秒。请在「波形与情境」试听砍树或采矿。单侧测试持续 2 秒，可随时复位。</p></section>
       <div class="fb-pair">${["l2", "r2"].map(id => {
         const c = (key, title, opts) => control(id + "." + key, title, opts);
         return `<section>
@@ -356,39 +357,68 @@
     const s = state;
     if(!s) return;
     const outTone = !s.running || s.paused ? "danger" : (s.output && s.output !== "已停止" ? "ok" : "");
+    const devLabel = s.deviceName || "USB DualSense";
+    const supportsHd = s.supportsHd !== false;
+    const supportsTriggers = s.supportsTriggers !== false;
     const chips = [
-      `<span class="fb-chip ${s.usb ? "blue" : "warn"}">${s.usb ? "USB DualSense 已连接" : "未连接兼容 USB DualSense"}</span>`,
+      `<span class="fb-chip ${s.usb ? "blue" : "warn"}">${s.usb ? devLabel + " 已连接" : "未连接支持震动的手柄"}</span>`,
       `<span class="fb-chip ${outTone}">${!s.running ? "引擎未运行" : s.paused ? "已紧急停止" : (s.output || "检测中")}</span>`,
       s.capture ? `<span class="fb-chip">${s.capture}</span>` : "",
-      s.usb ? `<span class="fb-chip ${s.verified ? "ok" : "warn"}">${s.verified ? "声道已确认" : "待确认声道"}</span>` : ""
+      (s.usb && supportsHd) ? `<span class="fb-chip ${s.verified ? "ok" : "warn"}">${s.verified ? "声道已确认" : "待确认声道"}</span>` : ""
     ];
     $("#fb-status").innerHTML = chips.filter(Boolean).join("");
     const emg = $("#fb-emergency");
     emg.textContent = s.paused ? "恢复反馈" : "停止全部";
     emg.classList.toggle("is-paused", !!s.paused);
+    const capsKey = `${!!s.usb}:${supportsHd}:${supportsTriggers}`;
+    if(page === 4 && capsKey !== lastCaps){
+      lastCaps = capsKey;
+      syncControls();
+    }
     if(page === 0){
-      $("#fb-device").textContent = s.format || "请使用 USB 数据线连接 DualSense。";
+      $("#fb-device").textContent = s.format || "请连接 USB DualSense、Xbox / 国产 XInput 手柄或 Switch Pro。";
       $("#fb-mode").textContent = ({
-        audio: "跟随游戏声音。砍树时按 R2 至命中。钓鱼时松开 R2 抛竿，等握把猛震再按住收线。步伐阈值设为 0 恢复宽频冲击。",
+        audio: "跟随游戏声音。砍树与采矿时按 R2/RT/ZR 至命中。钓鱼时松开抛竿，等握把猛震再按住收线。按 A/× 跳跃或翻越成功后触发起跳轻触与落地主震。步伐阈值设为 0 恢复宽频冲击。",
         event: "仅播放匹配的情境素材。",
         mixed: "降低背景强度，优先播放匹配的情境素材。"
       })[cfg.mode];
       $("#fb-output").textContent = s.voices?.length ? "正在播放 " + s.voices.join(" / ") : "手动测试可在游戏外直接验证。";
-      $("#fb-verify").hidden = !!s.verified;
+      $("#fb-verify").hidden = !s.usb || !supportsHd || !!s.verified;
+      for(const op of ["ch3", "ch4"]){
+        const btn = $(`[data-op="${op}"]`);
+        if(btn) btn.disabled = !!(s.usb && !supportsHd);
+      }
       draw("fb-live", s.left || [], s.right || [], false, true);
+    }
+    if(page === 2){
+      const noTrig = !!(s.usb && !supportsTriggers);
+      for(const op of ["l2", "r2"]){
+        const btn = $(`[data-op="${op}"]`);
+        if(btn) btn.disabled = noTrig;
+      }
+      const trigNote = $("#fb-trig-note");
+      if(trigNote){
+        trigNote.textContent = noTrig
+          ? `当前连接的 ${devLabel} 不支持自适应扳机（仅 USB DualSense 可用）；握把震动不受影响。`
+          : "阻力上限 4 档。R2 振动第 4 档在砍树与采矿时会加重前 200 毫秒。请在「波形与情境」试听砍树或采矿。单侧测试持续 2 秒，可随时复位。";
+      }
     }
     if(page === 3){
       draw("fb-fft", s.spectrum || [], [], true);
       const a = s.stats || [];
       $("#fb-log").textContent = [
+        "设备  " + (s.usb ? `${devLabel} (${s.deviceKind || "dualsense"})` : "未连接"),
         "PetitPlanet PID  " + (s.pid || "未识别") + "   " + (s.foreground ? "前台" : "非前台"),
           "钓鱼  " + ({cast:"核对抛竿声", wait:"等待上钩", hooked:"已检测到上钩声", reel:"核对收线声", pull:"收线中"}[s.fishing] || "待检测"),
+          "跳跃  " + ({wait_takeoff:"核对起跳声", airborne:"空中等待落地"}[s.vault] || "待检测"),
         "节奏估计  " + (["待检测", "慢走", "正常", "奔跑"][s.gait || 0]) + "    间隔  " + (s.period || "—") + " ms    冲击数  " + (s.impulses || 0),
         s.format, s.endpoint?.id, "当前素材  " + (s.voices?.join(" / ") || "无"),
-        "事件队列  " + s.queue + "/16    丢弃  " + s.dropped + "    HID 错误  " + s.hidErrors,
-        "采集缓存帧  " + (a[0] ?? "—") + " / 1920    欠载  " + (a[1] ?? "—") + "    溢出  " + (a[2] ?? "—"),
+        "事件队列  " + s.queue + "/16    丢弃  " + s.dropped + "    动作过期  " + (s.expiredFrames ?? 0) + "    HID 错误  " + s.hidErrors,
+        "映射延迟峰值  " + (s.maxInputLagMs ?? 0) + " ms    卡顿保持  " + (s.stalls ?? 0) + "    背景限流  " + (s.bgLimits ?? 0) + "    动作限流  " + (s.voiceLimits ?? 0),
+        "采集缓存帧  " + (a[0] ?? "—") + " / 5760    追帧  " + (s.captureCatchups ?? 0) + "    欠载  " + (a[1] ?? "—") + "    溢出  " + (a[2] ?? "—"),
         "渲染见空  " + (a[4] ?? "—") + "    写满  " + (s.full ?? "—"),
         "RMS  " + (s.rms?.toFixed(5) ?? "—") + "    单块软件处理  " + (s.processingMs ?? "—") + " ms",
+        ...(s.interrupts?.length ? ["最近中断  " + s.interrupts.slice(-4).map(x => new Date(x.time * 1000).toLocaleTimeString() + " " + x.reason + (x.detail ? "(" + x.detail + ")" : "")).join(" · ")] : []),
         s.configError, ...(s.errors || [])
       ].filter(Boolean).join("\n");
       $("#fb-events").textContent = s.log?.length

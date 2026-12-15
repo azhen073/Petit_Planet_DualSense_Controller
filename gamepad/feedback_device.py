@@ -83,7 +83,11 @@ class Writer:
 
     def _send(self, reader, state):
         try:
-            if reader.write_feedback(state.encode()):
+            write_out = getattr(reader, "write_output", None)
+            if callable(write_out):
+                if write_out(state):
+                    return True
+            elif reader.write_feedback(state.encode()):
                 return True
         except Exception:
             pass
@@ -93,6 +97,7 @@ class Writer:
     def _run(self):
         old = None
         last = None
+        pending_stop = None  # (reader, remaining_retries)
         try:
             while not self.done.is_set():
                 self.wake.wait(.03)
@@ -100,10 +105,19 @@ class Writer:
                 reader, state, expires = self.desired
                 if time.perf_counter() >= expires:
                     state = RESET
+                if pending_stop is not None:
+                    p_reader, remaining = pending_stop
+                    if p_reader is reader:
+                        pending_stop = None
+                    elif self._send(p_reader, RESET) or remaining <= 1:
+                        pending_stop = None
+                    else:
+                        pending_stop = (p_reader, remaining - 1)
                 if old is not reader:
                     self.applied = (None, RESET)
                     if old is not None and last != RESET:
-                        self._send(old, RESET)
+                        if not self._send(old, RESET):
+                            pending_stop = (old, 4)
                     last, old = None, reader
                 if reader is None:
                     continue
@@ -119,8 +133,17 @@ class Writer:
                     last = state
                 self.applied = (reader, last)
         finally:
-            if old is not None:
-                self._send(old, RESET)
+            targets = []
+            if pending_stop is not None:
+                targets.append(pending_stop[0])
+            if old is not None and old not in targets:
+                targets.append(old)
+            for target in targets:
+                for attempt in range(3):
+                    if self._send(target, RESET):
+                        break
+                    if attempt < 2:
+                        time.sleep(.01)
 
     def close(self):
         self.done.set()

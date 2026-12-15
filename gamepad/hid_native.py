@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import sys
 import threading
 import time
@@ -158,6 +159,34 @@ def _norm_12bit_axis(raw: int) -> float:
     # Switch Pro 12-bit 摇杆典型范围约 600..3500，中位约 2048
     val = (raw - 2048.0) / 1450.0
     return max(-1.0, min(1.0, val))
+
+
+SWITCH_PRO_NEUTRAL_RUMBLE = bytes((0x00, 0x01, 0x40, 0x40))
+
+
+def encode_switch_hd_rumble(amplitude: float, *, high_freq: float = 320.0, low_freq: float = 160.0) -> bytes:
+    """Encode a 4-byte Switch Pro HD Rumble block (Nintendo / Linux hid-nintendo spec)."""
+    amp = max(0.0, min(1.0, float(amplitude)))
+    if amp < 0.015:
+        return SWITCH_PRO_NEUTRAL_RUMBLE
+    hf_hz = max(82.0, min(1253.0, float(high_freq)))
+    lf_hz = max(41.0, min(626.0, float(low_freq)))
+    hf_enc = max(0, min(0x7F, int(round(math.log2(hf_hz / 10.0) * 32.0)) - 0x60)) * 4
+    lf_enc = max(0, min(0x7F, int(round(math.log2(lf_hz / 10.0) * 32.0)) - 0x40))
+    if amp > 0.23:
+        enc_amp = int(round(math.log2(amp * 8.7) * 32.0))
+    elif amp > 0.12:
+        enc_amp = int(round(math.log2(amp * 17.0) * 16.0))
+    else:
+        enc_amp = int(round((amp / 0.12) * 16.0))
+    enc_amp = max(0, min(0x64, enc_amp))
+    hf_amp = min(0xC8, enc_amp * 2)
+    lf_amp = (enc_amp // 2) + 0x40
+    b0 = hf_enc & 0xFF
+    b1 = (hf_amp & 0xFE) | ((hf_enc >> 8) & 0x01)
+    b2 = lf_enc | ((enc_amp & 0x01) << 7)
+    b3 = lf_amp & 0xFF
+    return bytes((b0, b1, b2, b3))
 
 
 def supports_native_hid(vid: int, pid: int) -> bool:
@@ -646,6 +675,9 @@ class NativeHidReader:
         self.input_len = int(input_len or 0)
         self.output_len = output_len
         self._output_lock = threading.RLock()
+        self._writable = True
+        self._last_switch_rumble: bytes | None = None
+        self._last_switch_rumble_at = 0.0
         self.report_mode = ""
         self.recovery_attempts = 0
         self.keepalives_sent = 0
@@ -689,6 +721,7 @@ class NativeHidReader:
         kernel32 = self._k32()
         if kernel32 is None:
             return False
+        writable = True
         handle = kernel32.CreateFileW(
             self.path,
             GENERIC_READ | GENERIC_WRITE,
@@ -700,6 +733,7 @@ class NativeHidReader:
         )
         if handle in (None, 0, INVALID_HANDLE_VALUE):
             # 某些蓝牙设备只允许只读打开
+            writable = False
             handle = kernel32.CreateFileW(
                 self.path,
                 GENERIC_READ,
@@ -711,6 +745,7 @@ class NativeHidReader:
             )
         if handle in (None, 0, INVALID_HANDLE_VALUE):
             return False
+        self._writable = writable
         with self._handle_lock:
             self._handle = handle
             self._closing = False
@@ -770,12 +805,25 @@ class NativeHidReader:
                 time.sleep(0.02)
                 results["80-04"] = bool(self._write_switch_cmd(handle, bytes([0x80, 0x04])))
                 time.sleep(0.02)
-                pkt = bytearray(64)
+                pkt_len = self.output_len if self.output_len >= 12 else 64
+                pkt = bytearray(pkt_len)
                 pkt[0] = 0x01
                 pkt[1] = self._next_pkt()
+                pkt[2:6] = SWITCH_PRO_NEUTRAL_RUMBLE
+                pkt[6:10] = SWITCH_PRO_NEUTRAL_RUMBLE
                 pkt[10] = 0x03
                 pkt[11] = 0x30
                 results["03-30"] = bool(self._write_raw(handle, bytes(pkt)))
+                time.sleep(0.015)
+                # Enable Switch Pro HD Rumble (subcommand 0x48 = 0x01).
+                vib = bytearray(pkt_len)
+                vib[0] = 0x01
+                vib[1] = self._next_pkt()
+                vib[2:6] = SWITCH_PRO_NEUTRAL_RUMBLE
+                vib[6:10] = SWITCH_PRO_NEUTRAL_RUMBLE
+                vib[10] = 0x48
+                vib[11] = 0x01
+                results["48-01"] = bool(self._write_raw(handle, bytes(vib)))
                 # 诊断字段与 diag_snapshot() 并发读写：写入必须在锁内完成，
                 # 否则快照里的 dict(self.handshake_results) 可能撞上
                 # 「dictionary changed size during iteration」。
@@ -846,6 +894,44 @@ class NativeHidReader:
                 and self.transport == "hid-usb" and self.report_mode == REPORT_MODE_USB_FULL
                 and self.input_len == 64 and self.output_len == 48 and not self._bluetooth_path)
 
+    @property
+    def switch_feedback_ready(self) -> bool:
+        if not (self.connected and self.vid == NINTENDO_VID and self.pid in SWITCH_PRO_PIDS):
+            return False
+        if not self._writable:
+            return False
+        if "48-01" in self.handshake_results and not self.handshake_results["48-01"]:
+            return False
+        return True
+
+    @property
+    def feedback_ready(self) -> bool:
+        return bool(self.usb_feedback_ready or self.switch_feedback_ready)
+
+    @property
+    def feedback_kind(self) -> str:
+        if self.usb_feedback_ready:
+            return "dualsense"
+        if self.switch_feedback_ready:
+            return "switch_pro"
+        return ""
+
+    @property
+    def feedback_name(self) -> str:
+        if self.usb_feedback_ready:
+            return self.name or "USB DualSense"
+        if self.switch_feedback_ready:
+            return self.name or "Switch Pro 控制器"
+        return self.name or ""
+
+    @property
+    def supports_hd_audio(self) -> bool:
+        return bool(self.usb_feedback_ready)
+
+    @property
+    def supports_triggers(self) -> bool:
+        return bool(self.usb_feedback_ready)
+
     def write_feedback(self, packet):
         with self._output_lock:
             if not self.usb_feedback_ready or len(packet) != 48 or packet[0] != 2:
@@ -858,10 +944,64 @@ class NativeHidReader:
             finally:
                 self._release_handle()
 
+    def write_switch_rumble(self, left: float, right: float) -> bool:
+        """Send a Switch Pro HD Rumble report (0x10) scaled from Mixer [0..0.45] levels."""
+        with self._output_lock:
+            if not self.switch_feedback_ready:
+                self._last_switch_rumble = None
+                return False
+            # Mixer peaks at ~0.45; map cleanly into [0..0.85] safe LRA range.
+            l_amp = min(0.85, max(0.0, float(left)) / 0.45 * 0.85) if left > 0.0 else 0.0
+            r_amp = min(0.85, max(0.0, float(right)) / 0.45 * 0.85) if right > 0.0 else 0.0
+            rumble_bytes = (
+                encode_switch_hd_rumble(l_amp, high_freq=280.0, low_freq=140.0)
+                + encode_switch_hd_rumble(r_amp, high_freq=340.0, low_freq=170.0)
+            )
+            now = time.monotonic()
+            neutral = SWITCH_PRO_NEUTRAL_RUMBLE + SWITCH_PRO_NEUTRAL_RUMBLE
+            if rumble_bytes == self._last_switch_rumble:
+                if rumble_bytes == neutral or (now - self._last_switch_rumble_at) < 0.15:
+                    return True
+            handle = self._acquire_handle()
+            if handle is None:
+                self._last_switch_rumble = None
+                return False
+            try:
+                pkt_len = self.output_len if self.output_len >= 10 else (64 if self.transport == "hid-usb" else 49)
+                pkt = bytearray(pkt_len)
+                pkt[0] = 0x10
+                pkt[1] = self._next_pkt()
+                pkt[2:10] = rumble_bytes
+                ok = self._write_raw(handle, bytes(pkt))
+                if ok:
+                    self._last_switch_rumble = rumble_bytes
+                    self._last_switch_rumble_at = now
+                else:
+                    self._last_switch_rumble = None
+                return ok
+            finally:
+                self._release_handle()
+
+    def write_output(self, state) -> bool:
+        if self.usb_feedback_ready:
+            return self.write_feedback(state.encode())
+        if self.switch_feedback_ready:
+            return self.write_switch_rumble(state.left, state.right)
+        return False
+
     def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
-        """向 DualSense USB 发送一次轻柔震动脉冲。"""
+        """向 DualSense USB 或 Switch Pro 发送一次轻柔震动脉冲。"""
         if not self.connected or self.usb_feedback_ready:
             return False
+        if self.switch_feedback_ready:
+            level = max(0.0, min(0.45, float(strength) * 0.45))
+            ok = self.write_switch_rumble(level, level)
+            if ok and level > 0.0:
+                def _stop_switch() -> None:
+                    time.sleep(max(0.05, min(0.8, duration)))
+                    self.write_switch_rumble(0.0, 0.0)
+                threading.Thread(target=_stop_switch, daemon=True).start()
+            return ok
         if self.vid == SONY_VID and self.pid in DUALSENSE_PIDS:
             level = max(0, min(255, int(strength * 180)))
             pkt = bytearray(48)

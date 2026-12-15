@@ -161,7 +161,7 @@ class ChopTests(unittest.TestCase):
         self.assertEqual(out.l2[3] & 56, 3 << 3)
         self.assertEqual(mixer.render(cfg, 1.21, True, True).r2, out.l2)
         self.assertEqual(mixer.render(cfg, 1.31, True, True).r2, OFF)
-        for key, mode, level in (("MiningHit", "vibration", 4), ("TreeChop", "fixed", 4),
+        for key, mode, level in (("BuildingPlace", "vibration", 4), ("TreeChop", "fixed", 4),
                                  ("TreeChop", "vibration", 3)):
             mixer.clear()
             cfg["r2"].update(mode=mode, force=level)

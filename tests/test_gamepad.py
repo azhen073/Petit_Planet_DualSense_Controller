@@ -2124,11 +2124,11 @@ class DeviceDiagnosticsTests(unittest.TestCase):
         reader._init_device(object())
         self.assertEqual(
             reader.handshake_results,
-            {"80-02": True, "80-04": False, "03-30": False},
+            {"80-02": True, "80-04": False, "03-30": False, "48-01": False},
         )
         self.assertEqual(
             reader.diag_snapshot()["hid_handshake"],
-            "03-30:fail, 80-02:ok, 80-04:fail",
+            "03-30:fail, 48-01:fail, 80-02:ok, 80-04:fail",
         )
 
     def test_xinput_activity_tracks_packet_changes(self):
