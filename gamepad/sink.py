@@ -13,6 +13,7 @@ from ctypes import wintypes
 
 from .bindings import ACTIONS_BY_ID
 from .engine import Command
+from .input_mode import PETITPAD_EXTRA_INFO
 from .model import Button
 
 INPUT_MOUSE = 0
@@ -30,13 +31,41 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_VIRTUALDESK = 0x4000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 WHEEL_DELTA = 120
 
-# 游戏窗口右上角第一个手机形按钮的相对位置（从 1920x1200 实机截图量取）。
-# 这个按钮的语义由游戏按场景切换：普通场景=手机、星海=回家、拜访星球=离开。
-CONTEXT_BUTTON_X = 0.622
+# 游戏窗口右上角第一个手机形/离开按钮的比例无关锚点（从 1920x1200 实机量取并改按右缘+高度 H 锚定）：
+# 1920 * 0.622 = 1194.24 -> 距右边缘 725.76px -> 725.76 / 1200 = 0.6048 * H。
+# 相比旧版 width * 0.622，按 right - H * right_h 锚定可自动适配 16:9 / 16:10 / 21:9 超宽屏与窗口化缩放。
+CONTEXT_BUTTON_X = 0.622  # 保留常量向后兼容
 CONTEXT_BUTTON_Y = 0.035
+CONTEXT_BUTTON_RIGHT_H = 0.6048
+CONTEXT_BUTTON_TOP_H = 0.035
+# 3D 锁光标视角下，先按住 LALT 等待游戏放出自由光标再移动点击，避免视角抖动与光标重居中吞点击。
+CONTEXT_ALT_WAIT_SECONDS = 0.055
+CONTEXT_ALT_RELEASE_GRACE = 0.030
+# 聊天 Enter 安全间隔：当 LALT 刚处于按下态时，必须先松开 LALT 并等待 ≥3 个 60fps 帧再发 Enter，
+# 避免 Windows / Unity 把同帧内的 LALT UP + ENTER DOWN 识别成 Alt+Enter（切换全屏/窗口）。
+ENTER_ALT_PRE_DELAY_SECONDS = 0.055
+ENTER_ALT_POST_GRACE_SECONDS = 0.045
+
+
+def resolve_context_button_pos(
+    bounds: tuple[int, int, int, int],
+    *,
+    right_h: float = CONTEXT_BUTTON_RIGHT_H,
+    top_h: float = CONTEXT_BUTTON_TOP_H,
+) -> tuple[int, int]:
+    """按游戏客户区右边缘 + 高度比例计算场景按钮物理像素坐标（适配 16:9 / 16:10 / 21:9）。"""
+    left, top, right, bottom = bounds
+    w = max(1, right - left)
+    h = max(1, bottom - top)
+    x = right - round(h * float(right_h))
+    y = top + round(h * float(top_h))
+    x = max(left + 4, min(right - 4, x))
+    y = max(top + 4, min(bottom - 4, y))
+    return (x, y)
 
 # 虚拟桌面（可含多显示器）物理像素范围。
 SM_XVIRTUALSCREEN = 76
@@ -488,6 +517,18 @@ def is_game_foreground() -> bool:
     return False
 
 
+def game_audio_pid(hwnd: int) -> int:
+    if not hwnd or USER32 is None:
+        return 0
+    pid = wintypes.DWORD()
+    USER32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    if _window_process_exe(hwnd) not in GAME_EXE_NAMES:
+        return 0
+    confirmed = wintypes.DWORD()
+    USER32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(confirmed))
+    return pid.value if confirmed.value == pid.value else 0
+
+
 def game_status() -> dict:
     hwnd = find_game_window()
     admin = is_admin()
@@ -504,6 +545,8 @@ def game_status() -> dict:
     if not hwnd:
         return {
             "game_running": False,
+            "game_pid": 0,
+            "game_hwnd": 0,
             "foreground": False,
             "game_title": "",
             "is_admin": admin,
@@ -515,12 +558,136 @@ def game_status() -> dict:
     elevated = is_window_elevated(hwnd)
     return {
         "game_running": True,
+        "game_pid": game_audio_pid(hwnd),
+        "game_hwnd": int(hwnd),
         "foreground": fg,
         "game_title": _window_title(hwnd) or "PetitPlanet.exe",
         "is_admin": admin,
         "game_elevated": elevated,
         "uipi_blocked": bool(elevated and not admin),
         **diag,
+    }
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def game_window_metrics(hwnd: int | None = None) -> dict:
+    """Query non-injective Win32 geometry, DPI, minimize, and monitor bounds for the game window."""
+    if USER32 is None:
+        return {
+            "running": False,
+            "hwnd": 0,
+            "pid": 0,
+            "title": "",
+            "foreground": False,
+            "minimized": False,
+            "visible": False,
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0,
+            "dpi": 96,
+            "scale": 1.0,
+            "monitor": [0, 0, 1920, 1080],
+        }
+    target = int(hwnd) if hwnd else find_game_window()
+    if not target or not _window_alive(target):
+        return {
+            "running": False,
+            "hwnd": 0,
+            "pid": 0,
+            "title": "",
+            "foreground": False,
+            "minimized": False,
+            "visible": False,
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "width": 0,
+            "height": 0,
+            "dpi": 96,
+            "scale": 1.0,
+            "monitor": list(virtual_desktop()),
+        }
+
+    h = wintypes.HWND(target)
+    minimized = False
+    visible = True
+    try:
+        minimized = bool(USER32.IsIconic(h))
+    except (AttributeError, OSError):
+        pass
+    try:
+        visible = bool(USER32.IsWindowVisible(h))
+    except (AttributeError, OSError):
+        pass
+
+    rect = wintypes.RECT()
+    origin = wintypes.POINT()
+    left = top = right = bottom = width = height = 0
+    if not minimized and USER32.GetClientRect(h, ctypes.byref(rect)):
+        if USER32.ClientToScreen(h, ctypes.byref(origin)):
+            width = max(0, int(rect.right - rect.left))
+            height = max(0, int(rect.bottom - rect.top))
+            left = int(origin.x)
+            top = int(origin.y)
+            right = left + width
+            bottom = top + height
+
+    dpi = 96
+    try:
+        if hasattr(USER32, "GetDpiForWindow"):
+            USER32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            USER32.GetDpiForWindow.restype = wintypes.UINT
+            got_dpi = int(USER32.GetDpiForWindow(h) or 0)
+            if got_dpi >= 72:
+                dpi = got_dpi
+    except (AttributeError, OSError, ValueError):
+        dpi = 96
+
+    monitor = list(virtual_desktop())
+    try:
+        if hasattr(USER32, "MonitorFromWindow") and hasattr(USER32, "GetMonitorInfoW"):
+            USER32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            USER32.MonitorFromWindow.restype = wintypes.HANDLE
+            USER32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+            USER32.GetMonitorInfoW.restype = wintypes.BOOL
+            hmon = USER32.MonitorFromWindow(h, 2)  # MONITOR_DEFAULTTONEAREST
+            if hmon:
+                minfo = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+                if USER32.GetMonitorInfoW(hmon, ctypes.byref(minfo)):
+                    rm = minfo.rcMonitor
+                    monitor = [int(rm.left), int(rm.top), int(rm.right - rm.left), int(rm.bottom - rm.top)]
+    except (AttributeError, OSError, ValueError):
+        pass
+
+    return {
+        "running": True,
+        "hwnd": target,
+        "pid": game_audio_pid(target),
+        "title": _window_title(target) or "PetitPlanet.exe",
+        "foreground": is_game_foreground(),
+        "minimized": minimized,
+        "visible": visible,
+        "left": left,
+        "top": top,
+        "right": right,
+        "bottom": bottom,
+        "width": width,
+        "height": height,
+        "dpi": dpi,
+        "scale": round(dpi / 96.0, 3),
+        "monitor": monitor,
     }
 
 
@@ -565,7 +732,12 @@ class InputSink:
         # 上一次 click 松开时刻：连点之间强制最小释放间隔，见 _sync_mouse_clicks。
         self._left_click_released_at = 0.0
         self._right_click_released_at = 0.0
-        self._context_click_target = None
+        # 聊天 Enter 安全状态机：若触发前 LALT 正按下（或刚松开不足安全间隔），
+        # 先松开 LALT 并等待 ENTER_ALT_PRE_DELAY_SECONDS 后再入队发送 ENTER，
+        # 且在 ENTER 排队/按下/松开后宽限期内一律禁止重新按住 LALT。
+        self._enter_alt_suppress_until = 0.0
+        self._lalt_released_at = -1.0
+        self._pending_enter_job: dict | None = None
         self._carry_x = 0.0
         self._carry_y = 0.0
         self._dither_phase = 0.0  # P2 量化抖动的确定性低差异相位
@@ -573,6 +745,8 @@ class InputSink:
         self._last_delta_y = 0.0
         # 场景按钮点击的待核验目标：真正按下左键前再核对前台窗口与光标位置。
         self._context_click_target: tuple[tuple[int, int, int, int], int, int] | None = None
+        # 3D 锁光标场景按钮状态机：None 或 {"phase": "alt_wait"|"click_hold", "until": float, "bounds": ..., "x": int, "y": int}
+        self._context_alt_job: dict | None = None
         self._wheel_next_at = 0.0  # 滚轮 hold 重复节流的下一次可发送时刻
         # 滚轮发送计数：界面可实时看到事件是否真的送达系统，区分「没触发」与「游戏不响应」。
         self.wheel_up_sent = 0
@@ -581,6 +755,7 @@ class InputSink:
         self.active = False
         self.last_send_ok = True
         self.last_error = 0
+        self.on_synthetic_output = None
 
     def foreground_client_size(self) -> tuple[int, int]:
         """前台窗口客户区 (宽, 高)，物理像素（本进程已 DPI aware）。
@@ -633,6 +808,12 @@ class InputSink:
             return False
         self.last_send_ok = True
         self.last_error = 0
+        cb = self.on_synthetic_output
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
         return True
 
     def _key(self, vk: int, down: bool) -> bool:
@@ -648,7 +829,7 @@ class InputSink:
         if vk in ARROW_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
         item = INPUT(type=INPUT_KEYBOARD)
-        item.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+        item.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _mouse_button(self, which: str, down: bool) -> bool:
@@ -660,7 +841,7 @@ class InputSink:
         else:
             flags = MOUSEEVENTF_MIDDLEDOWN if down else MOUSEEVENTF_MIDDLEUP
         item = INPUT(type=INPUT_MOUSE)
-        item.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        item.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _queue_mouse_click(self, which: str) -> None:
@@ -752,7 +933,7 @@ class InputSink:
         if not dx and not dy:
             return False
         item = INPUT(type=INPUT_MOUSE)
-        item.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
+        item.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=PETITPAD_EXTRA_INFO)
         return self._send(item)
 
     def _move_absolute(self, x: int, y: int) -> bool:
@@ -765,26 +946,71 @@ class InputSink:
         item = INPUT(type=INPUT_MOUSE)
         item.mi = MOUSEINPUT(
             dx=nx, dy=ny, mouseData=0,
-            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-            time=0, dwExtraInfo=0,
+            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0, dwExtraInfo=PETITPAD_EXTRA_INFO,
         )
         return self._send(item)
 
-    def _click_context_button(self) -> None:
-        """点游戏右上角手机形按钮：星海=回家、拜访星球=离开、普通场景=手机。
+    def _click_context_button(
+        self,
+        *,
+        ts: float | None = None,
+        right_h: float = CONTEXT_BUTTON_RIGHT_H,
+        top_h: float = CONTEXT_BUTTON_TOP_H,
+    ) -> None:
+        """点游戏右上角手机形/离开按钮：星海=回家、拜访星球=离开、普通场景=手机。
 
-        按钮本身会按游戏场景改变语义，所以不需要截图识别文字；只要按窗口
-        比例定位并点击即可。游戏窗口不存在时静默跳过，绝不盲点桌面。
+        3D 锁光标探索态下（cursor_visible()==False）会先按住 LALT 等待游戏放出光标，
+        再移动光标并点击、最后松开 LALT，彻底避免「视角抖一下、鼠标闪一下就消失、点击被取消」。
+        2D 菜单界面光标已可见时直接移动点击，无多余 Alt 闪烁。
         """
         bounds = foreground_game_client()
         if bounds is None:
             return
-        left, top, right, bottom = bounds
-        x = left + round((right - left) * CONTEXT_BUTTON_X)
-        y = top + round((bottom - top) * CONTEXT_BUTTON_Y)
+        x, y = resolve_context_button_pos(bounds, right_h=right_h, top_h=top_h)
+        # 仅在真实 Win32 环境下检测到光标隐藏（3D 锁视角）且带时间戳时启用 Alt 解锁状态机；
+        # 2D 界面光标已显示或无 USER32 的单测直发移动+点击。
+        if USER32 is not None and ts is not None and not self.cursor_visible():
+            self._context_alt_job = {
+                "phase": "alt_wait",
+                "until": float(ts) + CONTEXT_ALT_WAIT_SECONDS,
+                "bounds": bounds,
+                "x": x,
+                "y": y,
+            }
+            return
         if self._move_absolute(x, y):
             self._context_click_target = (bounds, x, y)
             self._queue_mouse_click("left")
+
+    def _advance_context_alt_job(self, ts: float) -> bool:
+        """推进 3D 锁光标场景按钮状态机，返回本帧是否需要保持按住 LALT。"""
+        job = self._context_alt_job
+        if job is None:
+            return False
+        if foreground_game_client() != job["bounds"]:
+            self._context_alt_job = None
+            self._context_click_target = None
+            return False
+        if job["phase"] == "alt_wait":
+            if ts >= job["until"]:
+                x, y = job["x"], job["y"]
+                if self._move_absolute(x, y):
+                    self._context_click_target = (job["bounds"], x, y)
+                    self._queue_mouse_click("left")
+                    job["phase"] = "click_hold"
+                    job["until"] = ts + TAP_HOLD_SECONDS + CONTEXT_ALT_RELEASE_GRACE
+                else:
+                    self._context_alt_job = None
+                    return False
+            return True
+        if job["phase"] == "click_hold":
+            if ts >= job["until"] and not self._left and self._left_clicks_pending == 0:
+                self._context_alt_job = None
+                return False
+            return True
+        self._context_alt_job = None
+        return False
 
     def _wheel(self, direction: int) -> bool:
         """发送一格鼠标滚轮（direction>0 向上，<0 向下）。
@@ -798,7 +1024,7 @@ class InputSink:
             dx=0, dy=0,
             mouseData=delta & 0xFFFFFFFF,
             dwFlags=MOUSEEVENTF_WHEEL,
-            time=0, dwExtraInfo=0,
+            time=0, dwExtraInfo=PETITPAD_EXTRA_INFO,
         )
         ok = self._send(item)
         if ok:
@@ -834,6 +1060,18 @@ class InputSink:
         """是否仍有未确认送达的松键 / 松鼠标事件。"""
         return bool(self._keys or self._left or self._right or self._middle)
 
+    def has_pending_jobs(self) -> bool:
+        """是否有待执行的延迟/排队任务（两阶段聊天 Enter、场景点击、脉冲或连点队列）。"""
+        return bool(
+            self._pending_enter_job is not None
+            or self._context_alt_job is not None
+            or self._context_click_target is not None
+            or self._key_pulse_until
+            or self._key_pulse_queue
+            or self._left_clicks_pending > 0
+            or self._right_clicks_pending > 0
+        )
+
     def release_all_bounded(self, attempts: int = 3) -> bool:
         """退出时的有界松键尝试；返回是否全部释放成功。"""
         for _ in range(max(1, attempts)):
@@ -849,11 +1087,88 @@ class InputSink:
             self._key_pulse_queue.pop(0)
         self._key_pulse_queue.append((vks, until))
 
+    def _enter_is_pending_or_active(self) -> bool:
+        """当前是否有待发送或正在按住的 ENTER 脉冲（含两阶段前置等待）。"""
+        enter_vk = VK["ENTER"]
+        if self._pending_enter_job is not None:
+            return True
+        if enter_vk in self._key_pulse_until:
+            return True
+        return any(enter_vk in vks for vks, _until in self._key_pulse_queue)
+
+    def _schedule_enter_pulse(self, vks: tuple[int, ...], ts: float, *, alt_requested: bool) -> None:
+        """安排包含 ENTER 的按键脉冲，确保与 LALT 释放之间有足够帧间隔，杜绝 Alt+Enter 变视窗。"""
+        # 聊天优先于 3D 场景按钮的临时 Alt 解锁任务，立刻取消后者避免争抢 LALT。
+        self._context_alt_job = None
+        self._context_click_target = None
+        alt_down_now = VK["LALT"] in self._keys
+        alt_recent = (
+            self._lalt_released_at >= 0.0
+            and 0.0 <= (ts - self._lalt_released_at) < ENTER_ALT_PRE_DELAY_SECONDS
+        )
+        if alt_down_now or alt_requested or alt_recent:
+            ready_at = (
+                ts + ENTER_ALT_PRE_DELAY_SECONDS
+                if (alt_down_now or alt_requested)
+                else self._lalt_released_at + ENTER_ALT_PRE_DELAY_SECONDS
+            )
+            self._pending_enter_job = {"vks": vks, "ready_at": ready_at}
+            self._enter_alt_suppress_until = max(
+                self._enter_alt_suppress_until,
+                ready_at + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+            )
+            return
+        self._enter_alt_suppress_until = max(
+            self._enter_alt_suppress_until,
+            ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+        )
+        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+
+    def _advance_pending_enter(self, ts: float) -> None:
+        """推进两阶段聊天 Enter：必须等 LALT 确认抬起且满安全间隔后才真正入队按下 ENTER。"""
+        job = self._pending_enter_job
+        if job is None:
+            return
+        if VK["LALT"] in self._keys:
+            # LALT 尚未成功抬起（例如上帧 SendInput 失败），继续顺延等待，绝不带 Alt 发 Enter。
+            job["ready_at"] = ts + ENTER_ALT_PRE_DELAY_SECONDS
+            return
+        if ts < job["ready_at"]:
+            return
+        vks = job["vks"]
+        self._pending_enter_job = None
+        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+        self._enter_alt_suppress_until = max(
+            self._enter_alt_suppress_until,
+            ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+        )
+
+    def release_alt(self, *, now: float | None = None, suppress_seconds: float = 0.0) -> bool:
+        """立即释放 LALT（并取消 3D 场景按钮的临时 Alt 持有），供物理键盘打字/退出鼠标模式调用。"""
+        ts = time.monotonic() if now is None else float(now)
+        self._context_alt_job = None
+        self._context_click_target = None
+        if suppress_seconds > 0.0:
+            self._enter_alt_suppress_until = max(self._enter_alt_suppress_until, ts + float(suppress_seconds))
+        if VK["LALT"] not in self._keys:
+            return True
+        if self._key(VK["LALT"], False):
+            self._keys.discard(VK["LALT"])
+            self._lalt_released_at = ts
+            return True
+        return False
+
     def _advance_key_pulses(self, ts: float) -> None:
         """把到期的当前脉冲释放，再按最小间隔启动下一组独立脉冲。"""
         if self._key_pulse_until and ts >= max(self._key_pulse_until.values()):
+            had_enter = VK["ENTER"] in self._key_pulse_until
             self._key_pulse_until.clear()
             self._key_pulse_released_at = ts
+            if had_enter:
+                self._enter_alt_suppress_until = max(
+                    self._enter_alt_suppress_until,
+                    ts + ENTER_ALT_POST_GRACE_SECONDS,
+                )
         if self._key_pulse_until or not self._key_pulse_queue:
             return
         if ts - self._key_pulse_released_at < KEY_PULSE_GAP_SECONDS:
@@ -862,8 +1177,13 @@ class InputSink:
         # 延迟发出时重新开始完整按下时长，不能沿用排队时算好的截止时间，
         # 否则队列稍一积压新脉冲会在启动的同一帧立刻过期。
         self._key_pulse_until = {vk: ts + TAP_HOLD_SECONDS for vk in vks}
+        if VK["ENTER"] in vks:
+            self._enter_alt_suppress_until = max(
+                self._enter_alt_suppress_until,
+                ts + TAP_HOLD_SECONDS + ENTER_ALT_POST_GRACE_SECONDS,
+            )
 
-    def _sync_keys(self, wanted: set[int]) -> None:
+    def _sync_keys(self, wanted: set[int], *, ts: float | None = None) -> None:
         """把内部按键状态同步到系统，只有发送成功的事件才提交状态（H3）。
 
         - 按下失败：不加入 self._keys，下一帧会重新尝试按下（避免首次失败后永久丢失）。
@@ -874,6 +1194,8 @@ class InputSink:
         for vk in list(self._keys - wanted):
             if self._key(vk, False):
                 self._keys.discard(vk)
+                if vk == VK["LALT"]:
+                    self._lalt_released_at = time.monotonic() if ts is None else float(ts)
         for vk in list(wanted - self._keys):
             if self._key(vk, True):
                 self._keys.add(vk)
@@ -892,15 +1214,19 @@ class InputSink:
         touch_left_tap: bool = False,
         touch_right_tap: bool = False,
         hold_alt_override: bool = False,
+        context_button_right_h: float = CONTEXT_BUTTON_RIGHT_H,
+        context_button_top_h: float = CONTEXT_BUTTON_TOP_H,
         dt: float = 0.0,
         allow_any_window: bool = False,
         now: float | None = None,
     ) -> bool:
         """把解析后的游戏动作与触控板鼠标事件同步到前景窗口。"""
         if not allow_any_window and not is_game_foreground():
-            # release_all() 会把 active 置 False；后续帧必须继续按「仍待释放」
-            # 的状态重试，否则首次 keyup/mouseup 失败就永远不再尝试，造成卡键。
-            if self.has_pending_release():
+            # 失焦时：
+            # 1) 取消所有待发送任务（如两阶段延迟 Enter、场景按钮 Alt 等待、脉冲/点击队列），
+            #    避免几秒后切回游戏时突然补发旧回车或旧点击；
+            # 2) 若仍有未确认送达的松键/松鼠标（has_pending_release），继续每帧重试直至释放干净。
+            if self.has_pending_release() or self.has_pending_jobs() or self.active:
                 self.release_all()
             return False
         self.active = True
@@ -912,7 +1238,11 @@ class InputSink:
             if spec is None:
                 continue
             if spec.output == "CONTEXT_BUTTON":
-                self._click_context_button()
+                self._click_context_button(
+                    ts=ts,
+                    right_h=context_button_right_h,
+                    top_h=context_button_top_h,
+                )
                 continue
             if spec.output in ("WHEEL_UP", "WHEEL_DOWN"):
                 # 点按也按节流发送一格，避免同一组合键的多个别名在同帧重复滚动。
@@ -934,7 +1264,14 @@ class InputSink:
                 # 直接顺延旧脉冲，保证两次快速连按是两次完整快捷键。
                 vks = resolve_output_vks(spec.output)
                 if vks:
-                    self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
+                    if VK["ENTER"] in vks:
+                        self._schedule_enter_pulse(
+                            vks,
+                            ts,
+                            alt_requested=bool(hold_alt_override or self._context_alt_job is not None),
+                        )
+                    else:
+                        self._queue_key_pulse(vks, ts + TAP_HOLD_SECONDS)
 
         if touch_left_tap:
             self._queue_mouse_click("left")
@@ -971,10 +1308,17 @@ class InputSink:
             else:
                 wanted.update(resolve_output_vks(spec.output))
 
-        # 仅触控板鼠标模式（DualSense）自动按住 Alt 显现游戏内光标；
-        # 手动显鼠标由 R3(show_mouse) 的 LALT 动作走下方键盘汇总，互不干扰。
-        if hold_alt_override:
+        # 3D 锁光标场景按钮状态机：期间保持 LALT 按住，等点击释放后再自动松开。
+        context_alt_hold = self._advance_context_alt_job(ts)
+        # 推进两阶段聊天 Enter：只有在 LALT 已确认松开且跨过安全帧间隔后才会入队 ENTER。
+        self._advance_pending_enter(ts)
+        # 仅触控板鼠标模式（DualSense）与 R3 鼠标模式自动按住 Alt 显现游戏内光标。
+        if hold_alt_override or context_alt_hold:
             wanted.add(VK["LALT"])
+        if ts < self._enter_alt_suppress_until or self._enter_is_pending_or_active():
+            # 聊天 Enter 的前置等待、排队、按下→松开及后置宽限窗口内 Alt 必须全程保持抬起，
+            # 否则系统会把它当成 Alt+Enter（游戏全屏/窗口切换），聊天输入框收不到回车。
+            wanted.discard(VK["LALT"])
 
         # 先推进点按脉冲队列：到期的一组松手后，下一组才独立按下。
         self._advance_key_pulses(ts)
@@ -984,9 +1328,18 @@ class InputSink:
             if ts < until:
                 wanted.add(vk)
             else:
+                if vk == VK["ENTER"]:
+                    self._enter_alt_suppress_until = max(
+                        self._enter_alt_suppress_until,
+                        ts + ENTER_ALT_POST_GRACE_SECONDS,
+                    )
                 del self._key_pulse_until[vk]
 
-        self._sync_keys(wanted)
+        # 最终强不变量：同一帧绝不允许 LALT 与 ENTER 同时进入按下态。
+        if VK["ENTER"] in wanted:
+            wanted.discard(VK["LALT"])
+
+        self._sync_keys(wanted, ts=ts)
 
         # 3) 鼠标左右键同步：hold 持续按住 + 切换式 click 队列统一由状态机处理。
         # 每次 tap 生成一对独立的 down→up，连点次数与真实点按一致（冲刺开关不丢帧）。
@@ -1059,12 +1412,16 @@ class InputSink:
         脉冲计时一律清空（避免过期脉冲继续注入），但实际按键/鼠标只有确认
         松键事件发送成功才从状态中移除，防止「内部已清空但系统仍按着」卡键。
         """
+        now_ts = time.monotonic()
         for vk in list(self._keys):
             if self._key(vk, False):
                 self._keys.discard(vk)
+                if vk == VK["LALT"]:
+                    self._lalt_released_at = now_ts
         self._key_pulse_until.clear()
         self._key_pulse_queue.clear()
         self._key_pulse_released_at = 0.0
+        self._pending_enter_job = None
         self._left_pulse_until = 0.0
         self._right_pulse_until = 0.0
         self._left_clicks_pending = 0
@@ -1082,6 +1439,9 @@ class InputSink:
         self._dither_phase = 0.0
         self._last_delta_x = 0.0
         self._last_delta_y = 0.0
+        self._enter_alt_suppress_until = 0.0
+        self._context_click_target = None
+        self._context_alt_job = None
         self._wheel_next_at = 0.0  # 暂停 / 失焦后解除节流，恢复时第一帧即可滚动
         self.active = False
 

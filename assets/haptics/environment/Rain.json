@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "Rain",
+  "name": "雨滴",
+  "group": "environment",
+  "track": "Environment",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 900,
+  "wave": "noise",
+  "hz": 190,
+  "endHz": 42,
+  "ms": 900,
+  "left": 0.2,
+  "right": 0.2,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 5,
+  "wav": "",
+  "trigger": "none"
+}

@@ -115,6 +115,7 @@ class Device:
     # HID 报告描述符声明的输入报告长度：蓝牙 DualSense 为 78B、USB 为 64B，
     # 用于在 0x01 帧上区分「蓝牙简化报告」与「USB 完整报告」。
     input_len: int = 0
+    output_len: int = 0
     # 诊断字段：设备被枚举到 ≠ 读到有效数据帧。Steam 虚拟 XInput 槽位、
     # 蓝牙 Switch Pro 报文格式不符、Switch 2 Pro 私有协议都会造成「已连接但全零」。
     data_ok: bool = True

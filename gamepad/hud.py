@@ -100,7 +100,8 @@ NORMAL_LABEL_ACTIONS: dict[str, tuple[str, ...]] = {
 }
 # 建造模式下同一个原生键含义变化：E 变成旋转物体 / 旋转印花，R 变成回收物品，
 # 数字角标 1/2/3/4 变成当前工具组的工具（effective bindings 只激活当前组，
-# 因此多组候选里只有当前组的动作有绑定；4 仅道路 / 印花组有）。
+# 因此 1/2/3 的多组候选里只有当前组的动作有绑定；4 号移动物品在三个工具组
+# 下都常驻 LB+↑）。
 BUILD_LABEL_ACTIONS: dict[str, tuple[str, ...]] = {
     "E": ("build_rotate",),
     "F": ("build_focus",),

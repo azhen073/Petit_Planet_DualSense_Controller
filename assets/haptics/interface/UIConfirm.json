@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "UIConfirm",
+  "name": "界面确认",
+  "group": "interface",
+  "track": "Interface",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 190,
+  "wave": "sine",
+  "hz": 145,
+  "endHz": 42,
+  "ms": 65,
+  "left": 0.2,
+  "right": 0.25,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

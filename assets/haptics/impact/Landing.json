@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "Landing",
+  "name": "落地",
+  "group": "impact",
+  "track": "Impact",
+  "enabled": true,
+  "priority": 80,
+  "cooldown": 190,
+  "wave": "sweep",
+  "hz": 125,
+  "endHz": 42,
+  "ms": 175,
+  "left": 0.8,
+  "right": 0.7,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}

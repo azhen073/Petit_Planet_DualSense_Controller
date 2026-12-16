@@ -246,10 +246,10 @@ class BindingsAndChordTests(unittest.TestCase):
     def test_all_petit_planet_actions_have_defaults(self):
         # 常规动作 31 项（含新增场景按钮）+ 建造模式专属动作 17 项，共 48。
         self.assertEqual(len(ACTION_CATALOG), 48)
-        # 常规动作默认都有绑定；close_ui 改为独立可绑定动作，默认不占用 B；
+        # 常规动作默认都有绑定；phone 改为独立可绑定动作，默认由短按 B(close_ui) 承担 Esc；
         # 建造动作的默认键位在 build_overrides 覆盖层，除 build_toggle 外默认留空。
         for spec in ACTION_CATALOG:
-            if spec.id == "close_ui":
+            if spec.id == "phone":
                 continue
             if spec.group == "build" and spec.id != "build_toggle":
                 continue
@@ -1396,10 +1396,10 @@ class MenuNavigationTests(unittest.TestCase):
         self.assertEqual(ACTIONS_BY_ID["meal"].mode, "hold")
         self.assertEqual(DEFAULT_BINDINGS["precision_plant"], "dpad_left")
         self.assertEqual(DEFAULT_BINDINGS["camera"], "dpad_right")
-        # 短按 B=场景按钮、长按 B=手机；关闭界面不再默认占 B；Menu 让给 F2
-        self.assertEqual(DEFAULT_BINDINGS["phone"], "east")
+        # v4：短按 B=Esc(关闭当前界面/返回/手机)、长按 B=场景按钮；phone 留作独立可绑定 Esc；Menu 让给 F2
+        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "east")
         self.assertEqual(DEFAULT_BINDINGS["context_exit"], "east")
-        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "")
+        self.assertEqual(DEFAULT_BINDINGS["phone"], "")
         self.assertEqual(DEFAULT_BINDINGS["activity_center"], "start")
         # LB 冲刺
         self.assertEqual(DEFAULT_BINDINGS["sprint"], "l1")
@@ -1470,7 +1470,7 @@ class AssetTests(unittest.TestCase):
         js_ids = set(re.findall(r'\{id:"([^"]+)", name:"', js))
         backend_ids = {a.id for a in ACTION_CATALOG}
         self.assertEqual(js_ids & backend_ids, backend_ids)
-        for token in ("state.capture_active", "buildActions", "buildModeBadge", "buildOverrides",
+        for token in ("state.capture_active", "lastState.mouse_mode", "buildActions", "buildModeBadge", "buildOverrides",
                       "build_overrides", "buildMode", "effectiveBuildBindings",
                       "buildToolGroup", "build_tool_group", "BUILD_GROUPS"):
             self.assertIn(token, js)
@@ -2128,11 +2128,11 @@ class DeviceDiagnosticsTests(unittest.TestCase):
         reader._init_device(object())
         self.assertEqual(
             reader.handshake_results,
-            {"80-02": True, "80-04": False, "03-30": False},
+            {"80-02": True, "80-04": False, "03-30": False, "48-01": False},
         )
         self.assertEqual(
             reader.diag_snapshot()["hid_handshake"],
-            "03-30:fail, 80-02:ok, 80-04:fail",
+            "03-30:fail, 48-01:fail, 80-02:ok, 80-04:fail",
         )
 
     def test_xinput_activity_tracks_packet_changes(self):
@@ -2457,10 +2457,31 @@ class DualSenseAutoShowMouseTests(unittest.TestCase):
         # 「保留自动显现鼠标功能」：开关本身仍存在，且可以手动关闭。
         self.assertFalse(cfg.update({"auto_alt_mouse_mode": False})["auto_alt_mouse_mode"])
 
-    def test_manual_show_mouse_binding_preserved(self):
+    def test_r3_toggles_global_mouse_mode(self):
         self.assertEqual(DEFAULT_BINDINGS.get("show_mouse"), "r3")
-        self.assertEqual(ACTIONS_BY_ID["show_mouse"].output, "LALT")
-        self.assertEqual(ACTIONS_BY_ID["show_mouse"].mode, "hold")
+        self.assertEqual(ACTIONS_BY_ID["show_mouse"].output, "")
+        self.assertEqual(ACTIONS_BY_ID["show_mouse"].mode, "tap")
+        daemon = self._daemon()
+        daemon.devices = [self._device(Kind.XBOX)]
+        daemon.engine.config.menu_navigation = False
+        daemon.manager.read = mock.Mock(return_value=Reading(connected=True))
+        daemon.sink = mock.Mock(active=True, last_send_ok=True)
+        r3 = frozenset({Button.R3})
+        with mock.patch("gamepad.daemon.time.monotonic") as clock:
+            clock.return_value = 40.0
+            daemon.manager.read.return_value = Reading(connected=True, pressed=r3)
+            daemon.step(0.01)
+            self.assertTrue(daemon._mouse_mode)
+            out = daemon.sink.apply_actions.call_args.kwargs
+            self.assertTrue(out["hold_alt_override"])
+            # 再按一次退出，Alt 不再下发。
+            daemon.manager.read.return_value = Reading(connected=True)
+            daemon.step(0.01)
+            daemon.manager.read.return_value = Reading(connected=True, pressed=r3)
+            daemon.step(0.01)
+            self.assertFalse(daemon._mouse_mode)
+            out = daemon.sink.apply_actions.call_args.kwargs
+            self.assertFalse(out["hold_alt_override"])
 
     def test_hold_only_for_dualsense_mouse_mode(self):
         daemon = self._daemon()
@@ -3040,19 +3061,19 @@ class SupplementSevenActionsTests(unittest.TestCase):
 
     def test_short_b_clicks_scene_button_long_b_opens_phone(self):
         from gamepad.bindings import LONG_PRESS_SECONDS
-        # 默认：close_ui 不再占用 B；短按 B = 场景按钮，长按 B = 手机(Esc)。
-        self.assertEqual(DEFAULT_BINDINGS["phone"], "east")
+        # v4 默认：短按 B = Esc(close_ui)，长按 B = 场景按钮(context_exit)，phone 留作独立可绑定动作。
+        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "east")
         self.assertEqual(DEFAULT_BINDINGS["context_exit"], "east")
-        self.assertEqual(DEFAULT_BINDINGS["close_ui"], "")
-        self.assertEqual(ACTIONS_BY_ID["phone"].mode, "long")
-        self.assertEqual(ACTIONS_BY_ID["context_exit"].mode, "tap")
+        self.assertEqual(DEFAULT_BINDINGS["phone"], "")
+        self.assertEqual(ACTIONS_BY_ID["close_ui"].mode, "tap")
+        self.assertEqual(ACTIONS_BY_ID["context_exit"].mode, "long")
 
         short = ChordResolver()
         short.step(frozenset({Button.EAST}), DEFAULT_BINDINGS, now=0.0)
         f_short = short.step(frozenset(), DEFAULT_BINDINGS, now=0.1)
-        self.assertIn("context_exit", f_short.tapped_actions)
-        self.assertNotIn("phone", f_short.held_actions)
-        self.assertNotIn("phone", f_short.tapped_actions)
+        self.assertIn("close_ui", f_short.tapped_actions)
+        self.assertNotIn("context_exit", f_short.held_actions)
+        self.assertNotIn("context_exit", f_short.tapped_actions)
 
         long_press = ChordResolver()
         long_press.step(frozenset({Button.EAST}), DEFAULT_BINDINGS, now=0.0)
@@ -3060,8 +3081,8 @@ class SupplementSevenActionsTests(unittest.TestCase):
             frozenset({Button.EAST}), DEFAULT_BINDINGS,
             now=LONG_PRESS_SECONDS + 0.02,
         )
-        self.assertIn("phone", f_long.held_actions)
-        self.assertNotIn("context_exit", f_long.tapped_actions)
+        self.assertIn("context_exit", f_long.held_actions)
+        self.assertNotIn("close_ui", f_long.tapped_actions)
 
     def test_context_button_click_targets_game_window(self):
         from gamepad import sink as sm
@@ -3070,9 +3091,9 @@ class SupplementSevenActionsTests(unittest.TestCase):
         sink._mouse_button = lambda which, down: True
         sink._move_absolute = lambda x, y: moves.append((x, y)) or True
         bounds = (100, 50, 1020, 650)
-        expected_x = 100 + round(920 * sm.CONTEXT_BUTTON_X)
-        expected_y = 50 + round(600 * sm.CONTEXT_BUTTON_Y)
+        expected_x, expected_y = sm.resolve_context_button_pos(bounds)
         with mock.patch.object(sm, "foreground_game_client", return_value=bounds), \
+                mock.patch.object(sink, "cursor_visible", return_value=True), \
                 mock.patch.object(sm, "cursor_pos", return_value=(expected_x, expected_y)):
             self._frame(sink, tapped=("context_exit",), now=1.0)
         self.assertEqual(moves, [(expected_x, expected_y)])
@@ -4227,9 +4248,9 @@ class BindingMigrationTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
             store = BindingStore(path=Path(tmp) / "bindings.json")
-            self.assertEqual(store.bindings["close_ui"], "")
+            self.assertEqual(store.bindings["close_ui"], "east")
             self.assertEqual(store.bindings["context_exit"], "east")
-            self.assertEqual(store.bindings["phone"], "east")
+            self.assertEqual(store.bindings["phone"], "")
 
     def test_legacy_upgrade_clears_close_ui_and_keeps_custom(self):
         import json
@@ -4247,21 +4268,22 @@ class BindingMigrationTests(unittest.TestCase):
             }
             path.write_text(json.dumps(legacy), encoding="utf-8")
             store = BindingStore(path=path)
-            self.assertEqual(store.bindings["close_ui"], "")
+            self.assertEqual(store.bindings["close_ui"], "east")
             self.assertEqual(store.bindings["context_exit"], "east")
-            self.assertEqual(store.bindings["phone"], "east")
+            self.assertEqual(store.bindings["phone"], "")
             self.assertEqual(store.bindings["bag"], "back")
             self.assertEqual(store.bindings["map"], "")
             resolver = ChordResolver()
             resolver.step(frozenset({Button.EAST}), store.bindings, now=0.0)
             frame = resolver.step(frozenset(), store.bindings, now=0.1)
-            self.assertIn("context_exit", frame.tapped_actions)
-            self.assertNotIn("close_ui", frame.tapped_actions)
+            self.assertIn("close_ui", frame.tapped_actions)
+            self.assertNotIn("context_exit", frame.tapped_actions)
             # 迁移后重新写盘再启动，结果稳定。
             store.save()
             again = BindingStore(path=path)
-            self.assertEqual(again.bindings["close_ui"], "")
+            self.assertEqual(again.bindings["close_ui"], "east")
             self.assertEqual(again.bindings["context_exit"], "east")
+            self.assertEqual(again.bindings["phone"], "")
             self.assertEqual(again.bindings["bag"], "back")
 
     def test_existing_v2_config_is_untouched(self):
@@ -4365,18 +4387,18 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
             )
             daemon.step(0.01)
             out = daemon.sink.apply_actions.call_args.kwargs
-            self.assertNotIn("context_exit", out["tapped_actions"])
+            self.assertNotIn("close_ui", out["tapped_actions"])
             daemon.manager.read.return_value = Reading(connected=True)
             daemon.step(0.01)
             daemon.manager.read.return_value = Reading(
                 connected=True, pressed=frozenset({Button.EAST})
             )
             daemon.step(0.01)
-            # 短按 B 在松开帧触发。
+            # 短按 B 在松开帧触发 close_ui(Esc)。
             daemon.manager.read.return_value = Reading(connected=True)
             daemon.step(0.01)
             out = daemon.sink.apply_actions.call_args.kwargs
-            self.assertIn("context_exit", out["tapped_actions"])
+            self.assertIn("close_ui", out["tapped_actions"])
 
     def test_release_retry_uses_pending_state_not_active_flag(self):
         from gamepad import sink as sm
@@ -4403,6 +4425,47 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         self.assertIn(("left", False), events)
         self.assertFalse(sink.has_pending_release())
 
+    def test_chat_enter_releases_alt_before_press(self):
+        from gamepad import sink as sm
+        sink = sm.InputSink()
+        events = []
+        sink._key = lambda vk, down: events.append((vk, down)) or True
+        sink._mouse_button = lambda which, down: True
+        sink._move = lambda dx, dy: None
+        alt, enter = sm.VK["LALT"], sm.VK["ENTER"]
+
+        def frame(t, tapped=()):
+            sink.apply_actions(
+                move_x=0, move_y=0, look_x=0, look_y=0,
+                held_actions=frozenset({"show_mouse"}),
+                tapped_actions=frozenset(tapped),
+                hold_alt_override=True,
+                allow_any_window=True, now=t,
+            )
+
+        frame(1.0)
+        self.assertIn((alt, True), events)
+        events.clear()
+        # 聊天 Enter 触发：本帧必须先松开 Alt 且绝不与 Enter 同帧按下（避免 Alt+Enter 变视窗）。
+        frame(1.01, ("chat",))
+        self.assertEqual(events, [(alt, False)])
+        # 安全等待窗口内，既不按 Enter 也不重新按回 Alt。
+        events.clear()
+        frame(1.03)
+        self.assertEqual(events, [])
+        # 跨过前置安全帧间隔（>=55ms）后，发出干净的 Enter 按下，Alt 保持抬起。
+        frame(1.07)
+        self.assertIn((enter, True), events)
+        self.assertNotIn((alt, True), events)
+        # Enter 释放并经过后置宽限期后，底层若调用方仍显式要求 hold_alt_override 才可恢复。
+        events.clear()
+        frame(1.13)
+        self.assertIn((enter, False), events)
+        self.assertNotIn((alt, True), events)
+        events.clear()
+        frame(1.22)
+        self.assertIn((alt, True), events)
+
     def test_absolute_move_maps_negative_virtual_desktop_origin(self):
         from gamepad import sink as sm
         sink = sm.InputSink()
@@ -4414,7 +4477,7 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         nx = round(1920 * 65535 / 3839)
         ny = round(100 * 65535 / 1079)
         self.assertEqual((item.mi.dx, item.mi.dy), (nx, ny))
-        self.assertEqual(item.mi.dwFlags, sm.MOUSEEVENTF_MOVE | sm.MOUSEEVENTF_ABSOLUTE)
+        self.assertEqual(item.mi.dwFlags, sm.MOUSEEVENTF_MOVE | sm.MOUSEEVENTF_ABSOLUTE | sm.MOUSEEVENTF_VIRTUALDESK)
 
     def test_context_click_uses_secondary_monitor_bounds(self):
         from gamepad import sink as sm
@@ -4422,10 +4485,10 @@ class HidTimeoutAndReleaseTests(unittest.TestCase):
         moves = []
         sink._move_absolute = lambda x, y: moves.append((x, y)) or True
         bounds = (-1900, -100, -100, 500)
-        with mock.patch.object(sm, "foreground_game_client", return_value=bounds):
+        with mock.patch.object(sm, "foreground_game_client", return_value=bounds), \
+                mock.patch.object(sink, "cursor_visible", return_value=True):
             sink._click_context_button()
-        expected_x = -1900 + round(1800 * sm.CONTEXT_BUTTON_X)
-        expected_y = -100 + round(600 * sm.CONTEXT_BUTTON_Y)
+        expected_x, expected_y = sm.resolve_context_button_pos(bounds)
         self.assertEqual(moves, [(expected_x, expected_y)])
         self.assertEqual(sink._context_click_target, (bounds, expected_x, expected_y))
 

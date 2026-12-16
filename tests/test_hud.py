@@ -142,13 +142,13 @@ class HudGlyphMappingTests(unittest.TestCase):
         self.assertEqual(build0["R"], "X")
         self.assertEqual(build0["Space"], "A")
         self.assertNotIn("Z", build0)
-        # 河流 / 山体组没有 4 号工具
+        # 河流 / 山体组的 1/2/3 换成该组工具；4 号移动物品在三个工具组下常驻（LB+↑）
         effective1 = hud.effective_bindings_map(
             dict(DEFAULT_BINDINGS), dict(DEFAULT_BUILD_OVERRIDES), build_mode=True, tool_group=1
         )
         build1 = hud.native_label_glyphs(effective1, PROFILE_XBOX, build_mode=True)
         self.assertEqual((build1["1"], build1["2"], build1["3"]), ("↑", "↓", "→"))
-        self.assertNotIn("4", build1)
+        self.assertEqual(build1["4"], "LB+↑")
         # DualSense：回收 R → □，工具 1 仍是十字键↑
         build0_ps = hud.native_label_glyphs(effective0, PROFILE_PLAYSTATION, build_mode=True)
         self.assertEqual(build0_ps["R"], "□")

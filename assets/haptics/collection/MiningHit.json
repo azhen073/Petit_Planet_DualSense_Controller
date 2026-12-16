@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "MiningHit",
+  "name": "采矿",
+  "group": "collection",
+  "track": "Impact",
+  "enabled": true,
+  "priority": 80,
+  "cooldown": 400,
+  "wave": "sweep",
+  "hz": 155,
+  "endHz": 48,
+  "ms": 260,
+  "left": 0.92,
+  "right": 1.0,
+  "attack": 2,
+  "decay": 140,
+  "sustain": 0.75,
+  "release": 65,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "r2"
+}

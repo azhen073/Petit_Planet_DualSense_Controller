@@ -8,7 +8,7 @@ from dataclasses import replace
 import threading
 import time
 
-from .bindings import ACTION_CATALOG, BindingStore, ChordResolver
+from .bindings import ACTION_CATALOG, ACTIONS_BY_ID, BindingStore, ChordResolver
 from .devices import GamepadManager, list_hid_pads
 from .engine import Command, ConfigStore, Engine, EngineConfig
 from .frame_input import (
@@ -18,9 +18,11 @@ from .frame_input import (
     plan_frame_input,
 )
 from .haptic_config import HapticStore
+from .feedback_service import FeedbackService
 from .haptic_runtime import HapticRuntime
 from .hid_native import DUALSENSE_PIDS, SONY_VID
 from .hud import hud_available
+from .input_mode import InputModeDetector
 from .model import Button, Kind, Reading
 from .menu_navigation import (
     AVAILABLE as MENU_NAV_AVAILABLE,
@@ -31,11 +33,29 @@ from .menu_navigation import (
     MenuSelection,
 )
 from .profiles import profile_for
-from .sink import USER32, InputSink, cursor_pos, foreground_game_client, game_status, is_admin
+from .sink import (
+    MOVE_THRESHOLD,
+    USER32,
+    VK,
+    InputSink,
+    cursor_pos,
+    foreground_game_client,
+    game_status,
+    is_admin,
+    resolve_output_vks,
+)
 from .touchpad import TouchpadProcessor
 from .ui import build_fingerprint
 
 TOGGLE_HOTKEY = 0x77  # F8
+# 真实物理键盘/鼠标介入时，退出鼠标模式并短暂抑制 LALT 重新按住的保护时间（秒）。
+PHYSICAL_KBM_ALT_SUPPRESS_SECONDS = 0.35
+# 这些物理按键不视为「用户开始打字/聊天」，避免误触发退出鼠标模式：
+# 0x00/0xFF 无效码、0x12/0xA4/0xA5 物理 Alt 自身、F8 启停热键、锁键与多媒体音量键。
+_IGNORED_PHYSICAL_VKS = frozenset({
+    0x00, 0xFF, 0x12, 0xA4, 0xA5, TOGGLE_HOTKEY,
+    0x90, 0x91, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+})
 # 每 0.65s 全量枚举 HID 会让蓝牙手柄句柄抖动、偶发「断连」。放宽到 1.2s，
 # 热插拔仍由界面「重新扫描」按钮即时触发。
 RESCAN_INTERVAL = 1.2
@@ -137,6 +157,7 @@ class Hub:
             "active_actions": [],
             "active_modifiers": [],
             "capture_active": False,
+            "mouse_mode": False,
             "fps": 120,
             # 空壳打包（scripts/build_clean.ps1 顶替 menu_navigation）时该标志为
             # False，界面据此把「对话和背包导航」开关置灰并说明原因，避免用户
@@ -246,10 +267,17 @@ class Hub:
         return []
 
     def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+        return self.rumble_detailed(strength, duration)[0]
+
+    def rumble_detailed(self, strength: float = 0.45, duration: float = 0.22) -> tuple[bool, str, bool]:
         owner = self.owner
         if owner is not None:
-            return owner.rumble(strength, duration)
-        return False
+            fn = getattr(owner, "rumble_detailed", None)
+            if callable(fn):
+                return fn(strength, duration)
+            ok = owner.rumble(strength, duration)
+            return ok, ("" if ok else "当前手柄不支持震动"), False
+        return False, "后端未就绪", False
 
     def haptics(self) -> dict:
         owner = self.owner
@@ -299,6 +327,12 @@ class Daemon:
         self.store = store or BindingStore()
         self.haptic_store = haptic_store or HapticStore()
         self.haptic_runtime = HapticRuntime()
+        self.input_mode = InputModeDetector(
+            enable_raw_input=False,
+            on_physical_input=self._on_physical_kbm_input,
+        )
+        self.feedback = None
+        self.feedback_error = ""
         # 真实游戏事件注入点；没有检测器时保持为空，触觉层绝不凭 A 键猜钓鱼事件。
         self.haptic_game_events: dict = {}
         self.resolver = ChordResolver()
@@ -317,6 +351,7 @@ class Daemon:
         self._tool_cycle_latched = False
         self.touchpad = TouchpadProcessor()
         self.sink = InputSink()
+        self.sink.on_synthetic_output = self.input_mode.note_synthetic_output
         self.devices = []
         self.index = index
         self._selected_device_id = ""
@@ -329,6 +364,15 @@ class Daemon:
         self._status_at = 0.0
         self._capture_until = 0.0
         self._was_capturing = False
+        # R3 切换的全局鼠标模式：所有手柄通用，右摇杆继续输出相对鼠标位移，
+        # 鼠标模式下自动按住 Alt 显现游戏光标；再按一次鼠标模式键（或触控板/打开聊天/物理打字）统一退出。
+        self._mouse_mode = False
+        self._pending_mouse_mode_exit = False
+        self._was_game_sent = False
+        # 长按型单次触发动作（context_exit 场景按钮 / phone Esc）的边沿锁存，
+        # 避免按住超过 0.35s 后每帧连发或持续按死 Esc。
+        self._context_exit_latched = False
+        self._phone_latched = False
         # 物理按住但已被作废的键：HID 超时 / 断连 / 录键结束后，必须等真正
         # 松开再按一次才允许重新触发，避免旧按住状态在恢复时被当成新按下。
         self._last_pressed: frozenset[Button] = frozenset()
@@ -342,6 +386,8 @@ class Daemon:
         self._frame_error_streak = 0
         self._frame_error_logged = 0
         self._profile_cache: dict = {}
+        self._last_hub_publish_at = 0.0
+        self._last_hub_sig: tuple | None = None
         self._cached_game_status: dict = game_status()
         # P1-2：后台低频监控线程是否接管了慢速枚举 / 窗口状态刷新。
         self._bg_monitor_active = False
@@ -368,18 +414,80 @@ class Daemon:
         self.resolver.reset()
         self.click_suppressor.reset()
         self.touchpad.reset()
+        if self.touchpad.mode == "mouse":
+            self.touchpad.set_mode("gesture")
         self.menu_selection.reset()
         self._menu_consuming = False
         self._menu_armed = False
+        self._mouse_mode = False
+        self._pending_mouse_mode_exit = False
+        self._was_game_sent = False
+        self._context_exit_latched = False
+        self._phone_latched = False
         self._bag_direction = None
         self._last_menu_at = 0.0
+
+    def _exit_mouse_mode_locked(
+        self,
+        *,
+        release_all: bool = False,
+        release_alt: bool = False,
+        suppress_seconds: float = 0.0,
+        now: float | None = None,
+    ) -> bool:
+        """统一退出 R3 全局鼠标模式与 DualSense 触控板鼠标模式，彻底杜绝双源互锁卡住 LALT。"""
+        was_mouse = self._mouse_mode or (self.touchpad.mode == "mouse")
+        self._mouse_mode = False
+        tp_reset = False
+        if self.touchpad.mode == "mouse":
+            self.touchpad.set_mode("gesture")
+            tp_reset = True
+        if release_all:
+            self.sink.release_all()
+        elif release_alt:
+            rel_alt = getattr(self.sink, "release_alt", None)
+            if callable(rel_alt):
+                rel_alt(now=now, suppress_seconds=suppress_seconds)
+            else:
+                self.sink.release_all()
+        if was_mouse or tp_reset:
+            self.hub.publish(mouse_mode=False, touchpad=self.touchpad.status_dict())
+        return was_mouse
+
+    def _on_physical_kbm_input(self, kind: str, vkey: int = 0) -> None:
+        """收到真实物理键盘/鼠标硬件事件时立即退出鼠标模式并释放 LALT。
+
+        仅响应 Win32 Raw Input 中 hDevice != NULL 且非 PETITPAD_EXTRA_INFO 的真实硬件事件，
+        绝不会被手柄自身映射出的 WASD / 鼠标位移误触发；带短超时加锁，防止退出阶段死锁。
+        """
+        if kind == "keyboard" and int(vkey) in _IGNORED_PHYSICAL_VKS:
+            return
+        sink_keys = getattr(self.sink, "_keys", ())
+        lalt_down = isinstance(sink_keys, (set, frozenset)) and (VK["LALT"] in sink_keys)
+        if not (self._mouse_mode or self.touchpad.mode == "mouse" or lalt_down):
+            return
+        acquired = self._op_lock.acquire(timeout=0.02)
+        if not acquired:
+            self._pending_mouse_mode_exit = True
+            return
+        try:
+            self._pending_mouse_mode_exit = False
+            self._exit_mouse_mode_locked(
+                release_alt=True,
+                suppress_seconds=PHYSICAL_KBM_ALT_SUPPRESS_SECONDS,
+            )
+        finally:
+            self._op_lock.release()
 
     def _clear_input_state_locked(self) -> None:
         """在锁内统一释放输出并重置引擎、组合键和触控板状态。"""
         self.sink.release_all()
         self._reset_pipeline_locked()
         self.haptic_runtime.reset()
-        self.manager.clear_feedback(self._device())
+        if self.feedback is not None:
+            self.feedback.invalidate()
+        if not self._is_dualsense(self._device()):
+            self.manager.clear_feedback(self._device())
 
     def _invalidate_held_keys_locked(self) -> None:
         """作废旧按住序列：释放输出并记住当前物理按键，等松开后才重新触发。"""
@@ -392,24 +500,38 @@ class Daemon:
         if self.sink.has_pending_release():
             self.sink.release_all()
 
+    def _effective_physical_buttons(self, reading: Reading) -> frozenset[Button]:
+        """把模拟扳机（LT/RT）按引擎阈值并入物理按键集合，避免暂停/录键恢复后漏过滤。"""
+        pressed = set(reading.pressed)
+        cfg = self.engine.config
+        l_thresh = cfg.trigger_release if Button.L2 in self._stale_pressed else cfg.trigger_threshold
+        r_thresh = cfg.trigger_release if Button.R2 in self._stale_pressed else cfg.trigger_threshold
+        if reading.left_trigger > l_thresh if Button.L2 in self._stale_pressed else reading.left_trigger >= l_thresh:
+            pressed.add(Button.L2)
+        if reading.right_trigger > r_thresh if Button.R2 in self._stale_pressed else reading.right_trigger >= r_thresh:
+            pressed.add(Button.R2)
+        return frozenset(pressed)
+
     def _filtered_reading(self, reading: Reading) -> Reading:
-        """过滤仍在物理按住但已被作废的键，直到它们真正松开。"""
+        """过滤仍在物理按住但已被作废的键（含 LT/RT 模拟扳机），直到它们真正松开。"""
         if not self._stale_pressed:
             return reading
-        physical = frozenset(reading.pressed)
+        physical = self._effective_physical_buttons(reading)
         self._stale_pressed.intersection_update(physical)
         if not self._stale_pressed:
             return reading
         return replace(
             reading,
-            pressed=frozenset(p for p in physical if p not in self._stale_pressed),
+            pressed=frozenset(p for p in reading.pressed if p not in self._stale_pressed),
+            left_trigger=0.0 if Button.L2 in self._stale_pressed else reading.left_trigger,
+            right_trigger=0.0 if Button.R2 in self._stale_pressed else reading.right_trigger,
         )
 
     def set_enabled(self, enabled: bool) -> None:
         with self._op_lock:
             self.enabled = bool(enabled)
             if not self.enabled:
-                self._clear_input_state_locked()
+                self._invalidate_held_keys_locked()
             self.hub.publish(
                 enabled=self.enabled,
                 active_actions=[] if not self.enabled else self.hub.snapshot().get("active_actions", []),
@@ -539,9 +661,37 @@ class Daemon:
             )
             return payload
 
-    def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+    def rumble_detailed(self, strength: float = 0.45, duration: float = 0.22) -> tuple[bool, str, bool]:
+        """统一震动入口：返回 (ok, reason, blocked)，禁止绕过紧急停止或握把静音设置。"""
         with self._op_lock:
-            return self.manager.rumble(self._device(), strength=strength, duration=duration)
+            if self.feedback is not None and self.feedback.inhibit:
+                return False, "触觉反馈已紧急停止，请先在「触觉」页恢复", True
+            device = self._device()
+            if device is None:
+                return False, "请先连接支持震动的实体手柄", False
+            if self._is_dualsense(device):
+                if not self.feedback:
+                    return False, "触觉服务未运行", False
+                try:
+                    self.feedback.command("rumble", dict(strength=strength, duration=duration))
+                    return True, "", False
+                except ValueError as exc:
+                    return False, str(exc), True
+            if (
+                self.feedback is not None
+                and self.feedback.worker.is_alive()
+                and self.manager.feedback_reader(device) is not None
+            ):
+                try:
+                    self.feedback.command("rumble", dict(strength=strength, duration=duration))
+                    return True, "", False
+                except ValueError as exc:
+                    return False, str(exc), True
+            ok = self.manager.rumble(device, strength=strength, duration=duration)
+            return ok, ("" if ok else "当前手柄不支持震动"), False
+
+    def rumble(self, strength: float = 0.45, duration: float = 0.22) -> bool:
+        return self.rumble_detailed(strength, duration)[0]
 
     def set_haptic_game_events(self, events: dict) -> dict:
         with self._op_lock:
@@ -549,59 +699,11 @@ class Daemon:
             return dict(self.haptic_game_events)
 
     def test_haptics(self) -> bool:
-        # 震动功能已按用户要求整体停用：测试按钮也不再向设备发送任何反馈。
-        return False
+        return self.rumble()
 
     def test_wheel(self, direction: int = 1, count: int = 3) -> bool:
         """界面诊断用：直接向系统发滚轮事件，不要求游戏前台。"""
         return self.sink.wheel_test(direction, count)
-
-    def _fire_haptics(
-        self,
-        frame,
-        tapped: set[str],
-        move_x: float,
-        move_y: float,
-        now: float,
-        rt: float = 0.0,
-        *,
-        allow: bool,
-    ) -> None:
-        """把这一帧翻译成情境触觉事件并下发；关闭命令不受前台限制。"""
-        # 即使输入没送达游戏也要推进运行时状态，否则松开 RT 后张力不会衰减、震动会残留。
-        commands = self.haptic_runtime.frame(
-            held=frame.held_actions,
-            tapped=frozenset(tapped),
-            move_x=move_x,
-            move_y=move_y,
-            now=now,
-            config=self.haptic_store,
-            rt=rt,
-            game_events=self.haptic_game_events,
-        )
-        if not commands:
-            return
-        with self._op_lock:
-            device = self._device()
-            for fb in commands:
-                if fb.clear:
-                    # 清理命令必须始终执行，否则切到后台时持续扳机震动会残留。
-                    self.manager.clear_feedback(device)
-                    continue
-                if not allow:
-                    continue
-                self.manager.feedback(
-                    device,
-                    fb.rumble,
-                    trigger_strength=fb.trigger_strength,
-                    trigger_frequency=fb.trigger_frequency,
-                    trigger=fb.trigger,
-                    trigger_ramp=fb.trigger_ramp,
-                    high=fb.high,
-                    low=fb.low,
-                    duration=fb.duration,
-                    auto_off=not fb.sustained,
-                )
 
     def _hotkey(self) -> None:
         if USER32 is None:
@@ -781,33 +883,89 @@ class Daemon:
             self._profile_cache[kind] = profile
         return profile
 
-    def _apply_build_toggle(self, held: set[str], tapped: set[str]) -> None:
-        """长按←切建造模式、点按 RB 循环工具组；两类内部动作都不发键，从输出里剔除。
+    def calibrate_context_button(self) -> dict:
+        """把当前系统光标在前景《星布谷地》客户区里的相对位置保存为右上角场景按钮坐标。"""
+        bounds = foreground_game_client()
+        if bounds is None:
+            raise ValueError("请先将《星布谷地》切到前台并把鼠标悬停在右上角按钮上")
+        left, top, right, bottom = bounds
+        h = max(1, bottom - top)
+        cx, cy = cursor_pos()
+        if not (left <= cx <= right and top <= cy <= bottom):
+            raise ValueError("当前鼠标光标不在游戏画面客户区内")
+        right_h = round(max(0.02, min(1.50, (right - cx) / float(h))), 4)
+        top_h = round(max(0.01, min(0.50, (cy - top) / float(h))), 4)
+        updated = self.update_config(
+            {"context_button_right_h": right_h, "context_button_top_h": top_h}
+        )
+        return {
+            "right_h": right_h,
+            "top_h": top_h,
+            "cursor": [cx, cy],
+            "bounds": list(bounds),
+            "config": updated,
+        }
 
-        output 为空串本就不发键；这里显式移除，避免出现在 active_actions 里误导。
-        latch 保证一次动作只翻转一次，松开后才解锁。RB 的组合键（撤销/重做、
-        山体工具）成立时 r1 进入 _modifier_used，点按不会误触发工具组切换。
-        """
+    def _sync_build_mode_locked(
+        self,
+        *,
+        toggling: bool,
+        cycling: bool,
+        held: set[str] | frozenset[str],
+        tapped: set[str] | frozenset[str],
+        delivered: bool,
+        menu: bool = False,
+    ) -> None:
+        """仅在菜单过滤之后、确认输入真实送达前台游戏时同步建造模式与工具组。"""
+        opened_build = (not menu) and ("planet_build" in tapped)
+        exiting_build = self._build_mode and ("phone" in held or "phone" in tapped or "close_ui" in tapped)
+
+        if toggling:
+            if delivered and not menu and not self._build_toggle_latched:
+                self._build_toggle_latched = True
+                self._build_mode = not self._build_mode
+                self.hub.publish(build_mode=self._build_mode)
+        else:
+            self._build_toggle_latched = False
+            if delivered:
+                if opened_build and not self._build_mode:
+                    self._build_mode = True
+                    self.hub.publish(build_mode=True)
+                elif exiting_build:
+                    self._build_mode = False
+                    self.hub.publish(build_mode=False)
+
+        if cycling:
+            if delivered and not menu and not self._tool_cycle_latched:
+                self._tool_cycle_latched = True
+                self._build_tool_group = (self._build_tool_group + 1) % 3
+                self.hub.publish(build_tool_group=self._build_tool_group)
+        else:
+            self._tool_cycle_latched = False
+
+    def _apply_build_toggle(
+        self,
+        held: set[str],
+        tapped: set[str],
+        *,
+        delivered: bool = True,
+        menu: bool = False,
+    ) -> None:
+        """兼容直调接口：剥离建造切换动作并同步建造模式与工具组。"""
         toggling = "build_toggle" in held or "build_toggle" in tapped
         cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
         held.discard("build_toggle")
         tapped.discard("build_toggle")
         held.discard("build_tool_cycle")
         tapped.discard("build_tool_cycle")
-
-        if toggling and not self._build_toggle_latched:
-            self._build_toggle_latched = True
-            self._build_mode = not self._build_mode
-            self.hub.publish(build_mode=self._build_mode)
-        elif not toggling:
-            self._build_toggle_latched = False
-
-        if cycling and not self._tool_cycle_latched:
-            self._tool_cycle_latched = True
-            self._build_tool_group = (self._build_tool_group + 1) % 3
-            self.hub.publish(build_tool_group=self._build_tool_group)
-        elif not cycling:
-            self._tool_cycle_latched = False
+        self._sync_build_mode_locked(
+            toggling=toggling,
+            cycling=cycling,
+            held=held,
+            tapped=tapped,
+            delivered=delivered,
+            menu=menu,
+        )
 
     def _route_menu_input(
         self, cmd: Command, tapped: set[str], held: set[str], now: float,
@@ -822,7 +980,7 @@ class Daemon:
         bag_seen = self.menu_capture.bag_seen
         bag_visible = self.engine.config.menu_navigation and bag_seen is not None
         menu_click = False
-        if Button.EAST not in cmd.pressed:
+        if "phone" not in held:
             self._menu_b_exit_latched = False
         if menu_active or bag_visible:
             if not self._menu_consuming:
@@ -832,12 +990,10 @@ class Daemon:
                 self._menu_armed = True
             self._menu_consuming = True
             self._last_menu_at = now if menu_active else max(self._last_menu_at, bag_seen.captured_at)
-            # 默认长按 B 在菜单里退出：phone(long=east) 达到长按阈值后只发一次
-            # Esc 并结束菜单接管；菜单内短按 B 的场景点击已被下面的 tapped 清空。
+            # 菜单退出：短按 B(close_ui) 直接发一次 Esc 退出；若用户另行绑定了长按 phone 也兼容。
             long_b_exit = (
                 self._menu_armed
                 and not self._menu_b_exit_latched
-                and Button.EAST in cmd.pressed
                 and "phone" in held
             )
             close_menu = self._menu_armed and ("close_ui" in tapped or long_b_exit)
@@ -943,6 +1099,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -954,6 +1111,8 @@ class Daemon:
 
             reading = self.manager.read(device)
             if not reading.connected:
+                if self.feedback is not None:
+                    self.feedback.invalidate()
                 # 蓝牙/USB 偶尔只丢一帧，立刻松手会让玩家感觉「断连」和按键卡住。
                 self._disconnect_frames += 1
                 if self._disconnect_frames >= DISCONNECT_GRACE_FRAMES:
@@ -971,6 +1130,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -1004,6 +1164,7 @@ class Daemon:
                     bindings=self.store.bindings,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
                     active_actions=[],
                     active_modifiers=[],
                     capture_active=capturing,
@@ -1015,14 +1176,235 @@ class Daemon:
             # Steam Input 等虚拟设备占住 slot 0 时，自动切到真正在动的槽位。
             if self._maybe_switch_xinput_slot(now, device, reading):
                 return
-            self._last_pressed = frozenset(reading.pressed)
+            self._last_pressed = self._effective_physical_buttons(reading)
             reading = self._filtered_reading(reading)
             cmd = self.engine.step(reading, dt)
 
             # 录制按键模式下只向界面回传实时按键，不向游戏发送控制事件
             if capturing:
+                if self.feedback is not None:
+                    self.feedback.invalidate()
                 if self.sink.active:
                     self.sink.release_all()
+                trigger_btns: set[Button] = set()
+                if Button.L2 in cmd.pressed:
+                    trigger_btns.add(Button.L2)
+                if Button.R2 in cmd.pressed:
+                    trigger_btns.add(Button.R2)
+                capture_reading = (
+                    replace(reading, pressed=frozenset(reading.pressed | trigger_btns))
+                    if trigger_btns
+                    else reading
+                )
+                self.hub.publish(
+                    enabled=self.enabled,
+                    device=device.as_dict(),
+                    devices=[d.as_dict() for d in self.devices],
+                    profile=self._profile(device.kind).as_dict(),
+                    reading=capture_reading.as_dict(),
+                    config=self.engine.config.as_dict(),
+                    bindings=self.store.bindings,
+                    build_overrides=self.store.build_overrides,
+                    build_mode=self._build_mode,
+                    build_tool_group=self._build_tool_group,
+                    touchpad_swipes=self.store.touchpad_swipes,
+                    touchpad=self.touchpad.status_dict(),
+                    mouse_mode=self._mouse_mode,
+                    active_actions=[],
+                    active_modifiers=[],
+                    capture_active=True,
+                    send_ok=self.sink.last_send_ok,
+                    **gstat,
+                    **diag,
+                )
+                return
+
+            if self._pending_mouse_mode_exit:
+                self._pending_mouse_mode_exit = False
+                self._exit_mouse_mode_locked(
+                    release_alt=True,
+                    suppress_seconds=PHYSICAL_KBM_ALT_SUPPRESS_SECONDS,
+                    now=now,
+                )
+
+            mouse_active_before = self._mouse_mode or (self.touchpad.mode == "mouse")
+            # 建造模式用「普通绑定 + 建造覆盖层」；先解析动作，再按实际绑定处理 show_mouse
+            # （不再写死 Button.R3，用户在工作台改绑鼠标模式也能立即生效）。
+            act_frame = self.resolver.step(
+                cmd.pressed,
+                self.store.effective_bindings(self._build_mode, self._build_tool_group),
+                now=now,
+            )
+
+            tapped = set(act_frame.tapped_actions)
+            held = set(act_frame.held_actions)
+
+            show_mouse_toggled = "show_mouse" in tapped
+            tapped.discard("show_mouse")
+            held.discard("show_mouse")
+            if show_mouse_toggled:
+                # 统一鼠标模式出口：只要全局鼠标模式或 DualSense 触控板鼠标模式任一开启，
+                # 再次触发鼠标模式一律彻底退出两者并立即释放 LALT，杜绝双源互锁「鼠标收不回」。
+                if mouse_active_before:
+                    self._exit_mouse_mode_locked(release_all=True, now=now)
+                else:
+                    self._mouse_mode = True
+                    self.hub.publish(mouse_mode=True)
+
+            tp_event = self.touchpad.step(
+                reading,
+                sensitivity=self.engine.config.touchpad_sensitivity,
+                now=now,
+            )
+            if tp_event.mode_changed:
+                if tp_event.mode == "gesture" or (mouse_active_before and not show_mouse_toggled):
+                    # 玩家点击触控板退出鼠标模式（或在全局鼠标模式已开启时点击触控板想收回鼠标）：
+                    # 同步退出两个鼠标模式源并立即松开 LALT。
+                    self._exit_mouse_mode_locked(release_all=True, now=now)
+                    tp_event = replace(tp_event, mode="gesture")
+
+            tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
+            # 在菜单过滤后再提取手动建造切换/切组，且把状态翻转推迟到 sink.apply_actions
+            # 确认前台送达之后，避免对话菜单内按 Y 或游戏在后台时误切建造模式。
+            build_toggling = "build_toggle" in held or "build_toggle" in tapped
+            build_cycling = "build_tool_cycle" in held or "build_tool_cycle" in tapped
+            held.discard("build_toggle")
+            tapped.discard("build_toggle")
+            held.discard("build_tool_cycle")
+            tapped.discard("build_tool_cycle")
+
+            # 长按 B(context_exit) 与自定义长按 phone(Esc) 转为单次边沿触发，
+            # 避免按住超过 0.35s 后每帧连点右上角或持续按死 Esc 连退两层菜单。
+            if "context_exit" in held:
+                held.discard("context_exit")
+                if not self._context_exit_latched:
+                    self._context_exit_latched = True
+                    tapped.add("context_exit")
+            else:
+                self._context_exit_latched = False
+
+            if "phone" in held:
+                held.discard("phone")
+                if not self._phone_latched:
+                    self._phone_latched = True
+                    tapped.add("phone")
+            else:
+                self._phone_latched = False
+
+            # 鼠标模式下启用干净的 UI 鼠标操作层：
+            # - A/× 只做纯鼠标左键确认（屏蔽 F/Space 且不被 ClickSuppressor 拦截）；
+            # - 短按 B/○ 发 Esc 返回，屏蔽长按场景按钮防止把瞄好的光标甩飞；
+            # - 屏蔽左摇杆 WASD 防止点菜单时角色乱走。
+            menu = self._menu_consuming
+            mouse_ui_active = (not menu) and (
+                self._mouse_mode or self._auto_show_mouse_hold(device, tp_event.mode)
+            )
+            if mouse_ui_active:
+                held.discard("interact")
+                held.discard("vault")
+                tapped.discard("interact")
+                tapped.discard("vault")
+                tapped.discard("context_exit")
+
+            # 2D 界面光标已可见时（抽卡/商店/活动/弹窗/设置，且未按住 RT 使用工具）：
+            # 放行 A 键确认点击，不再因为同键 interact 被 ClickSuppressor 永久拦截；
+            # 3D 锁光标探索态保持 F+Space 不拆开，同时继续拦截多余左键防手持工具打架。
+            ui_cursor_visible = (
+                not menu
+                and not mouse_ui_active
+                and isinstance(self.sink, InputSink)
+                and USER32 is not None
+                and self.sink.cursor_visible()
+                and ("use_tool" not in held)
+            )
+            tapped = self.click_suppressor.submit(
+                tapped, held, self.engine.config.suppress_click_while_tool, now,
+                bypass=bool(menu or mouse_ui_active or ui_cursor_visible),
+            )
+            # 仅 DualSense 特殊优化：切到触控板鼠标模式时自动按住 Alt 显现游戏光标。
+            frame_input = plan_frame_input(
+                cmd, tp_event, held, tapped, self.store.touchpad_swipes,
+                menu_consuming=menu,
+                menu_click=menu_click,
+                hold_alt=not menu and (
+                    self._mouse_mode or self._auto_show_mouse_hold(device, tp_event.mode)
+                ),
+                allow_any_window=self.engine.config.target_any_window,
+            )
+            if mouse_ui_active:
+                frame_input["move_x"] = 0.0
+                frame_input["move_y"] = 0.0
+            has_enter_tap = any(
+                (spec := ACTIONS_BY_ID.get(act_id)) is not None
+                and VK["ENTER"] in resolve_output_vks(spec.output)
+                for act_id in frame_input["tapped_actions"]
+            )
+            if has_enter_tap:
+                # 触发聊天 Enter（如 L1+△ 或触控板滑动绑定聊天）：立刻退出鼠标模式，
+                # 让 InputSink 先松开 LALT 并等待安全帧间隔后再发干净 Enter，之后也不再
+                # 自动按回 LALT，确保玩家顺畅打字且打完字直接恢复右摇杆转视角。
+                self._exit_mouse_mode_locked(release_all=False, release_alt=False, now=now)
+                frame_input["hold_alt_override"] = False
+            if self._mouse_mode or self._auto_show_mouse_hold(device, self.touchpad.mode):
+                # 鼠标模式下使用独立的指针速度倍率，与 3D 视角灵敏度解耦。
+                ms = float(self.engine.config.mouse_mode_sensitivity)
+                frame_input["look_x"] = frame_input["look_x"] * ms
+                frame_input["look_y"] = frame_input["look_y"] * ms
+            sent = self.sink.apply_actions(
+                **frame_input,
+                context_button_right_h=self.engine.config.context_button_right_h,
+                context_button_top_h=self.engine.config.context_button_top_h,
+                dt=dt,
+                now=now,
+            )
+            delivered = bool(sent and self.sink.last_send_ok)
+            self._sync_build_mode_locked(
+                toggling=build_toggling,
+                cycling=build_cycling,
+                held=held,
+                tapped=frame_input["tapped_actions"],
+                delivered=delivered,
+                menu=menu,
+            )
+            if not frame_input["allow_any_window"]:
+                if not sent and self._was_game_sent:
+                    # 游戏窗口失去前台（切屏 / 窗口模式切换等）：sink 已松键，这里同步
+                    # 复位鼠标模式，避免切回游戏 8ms 后又自动按住 LALT 导致鼠标收不回。
+                    self._exit_mouse_mode_locked(release_all=False, release_alt=False, now=now)
+                self._was_game_sent = bool(sent)
+
+            if self.feedback is not None:
+                reader = self.manager.feedback_reader(device)
+                if reader is not None:
+                    actions = frozenset(held | frame_input["tapped_actions"]) if sent and self.sink.last_send_ok else frozenset()
+                    moving = max(abs(frame_input["move_x"]), abs(frame_input["move_y"])) > MOVE_THRESHOLD
+                    self.feedback.publish(reader, gstat, actions, moving and sent and self.sink.last_send_ok,
+                                          self._build_mode, menu)
+                else:
+                    self.feedback.invalidate()
+
+            self.input_mode.note_controller_reading(reading, now=now)
+
+            active_actions = sorted(held | frame_input["tapped_actions"])
+            if menu_click and sent and self.sink.last_send_ok:
+                active_actions.append("confirm_click")
+            uipi = bool(gstat.get("uipi_blocked") or (not self.sink.last_send_ok and self.sink.last_error == 5))
+            # 120Hz 热路径减压：仅在按键/动作/模式发生变化或距上次发布 ≥16ms（~60Hz）时重构 UI 快照，
+            # 降低 _op_lock 竞争与 Python GC 抖动，让右摇杆视角连续帧更丝滑。
+            hub_sig = (
+                device.device_id,
+                cmd.pressed,
+                tuple(active_actions),
+                act_frame.active_modifiers,
+                self._build_mode,
+                self._build_tool_group,
+                self._mouse_mode,
+                bool(gstat.get("foreground")),
+                self.sink.last_send_ok,
+            )
+            if hub_sig != self._last_hub_sig or (now - self._last_hub_publish_at) >= 0.016:
+                self._last_hub_sig = hub_sig
+                self._last_hub_publish_at = now
                 self.hub.publish(
                     enabled=self.enabled,
                     device=device.as_dict(),
@@ -1036,86 +1418,14 @@ class Daemon:
                     build_tool_group=self._build_tool_group,
                     touchpad_swipes=self.store.touchpad_swipes,
                     touchpad=self.touchpad.status_dict(),
-                    active_actions=[],
-                    active_modifiers=[],
-                    capture_active=True,
+                    mouse_mode=self._mouse_mode,
+                    active_actions=active_actions,
+                    active_modifiers=sorted(m.value for m in act_frame.active_modifiers),
+                    capture_active=False,
                     send_ok=self.sink.last_send_ok,
-                    **gstat,
+                    **{**gstat, "uipi_blocked": uipi},
                     **diag,
                 )
-                return
-
-            tp_event = self.touchpad.step(
-                reading,
-                sensitivity=self.engine.config.touchpad_sensitivity,
-                now=now,
-            )
-            # 建造模式用「普通绑定 + 建造覆盖层」；长按←切换时先按当前模式解析，
-            # 翻转后下一帧即套用新键位（8ms 延迟不可感知，且避免同帧二次 step 破坏
-            # ChordResolver 的按键计时状态）。
-            act_frame = self.resolver.step(
-                cmd.pressed,
-                self.store.effective_bindings(self._build_mode, self._build_tool_group),
-                now=now,
-            )
-
-            tapped = set(act_frame.tapped_actions)
-            held = set(act_frame.held_actions)
-            self._apply_build_toggle(held, tapped)
-            tapped, menu_click = self._route_menu_input(cmd, tapped, held, now)
-            # 抑制 A 键附带的「确认点击」鼠标左键：游戏里左键=使用工具，
-            # 拿着工具按 A 想跳跃/翻越，或在堆肥桶前按 A 配肥/收获肥料时，
-            # 这个多余点击会被判成使用工具，把 F 交互挤掉。工具使用本身走
-            # RT(use_tool)，不受影响；F 交互(interact)生效时同样清掉该点击。
-            # P2-2：用带短延迟的抑制器覆盖「先按 A、后按 RT」——点击推迟 60ms，
-            # 窗口内 RT 进入 held 就追溯性取消。截屏菜单导航激活时 bypass，不改其时序。
-            tapped = self.click_suppressor.submit(
-                tapped, held, self.engine.config.suppress_click_while_tool, now,
-                bypass=self._menu_consuming,
-            )
-            # 仅 DualSense 特殊优化：切到触控板鼠标模式时自动按住 Alt 显现游戏光标。
-            menu = self._menu_consuming
-            frame_input = plan_frame_input(
-                cmd, tp_event, held, tapped, self.store.touchpad_swipes,
-                menu_consuming=menu,
-                menu_click=menu_click,
-                hold_alt=not menu and self._auto_show_mouse_hold(device, tp_event.mode),
-                allow_any_window=self.engine.config.target_any_window,
-            )
-            sent = self.sink.apply_actions(**frame_input, dt=dt, now=now)
-
-            # 触觉反馈已整体停用：主循环不再调用 _fire_haptics，运行时不会产生任何
-            # 手柄震动或扳机效果。底层模块保留，便于以后按需恢复。
-            # self._fire_haptics(
-            #     act_frame, frame_input["tapped_actions"], cmd.move_x, cmd.move_y, now,
-            #     rt=reading.right_trigger,
-            #     allow=sent and not capturing,
-            # )
-
-            active_actions = sorted(held | frame_input["tapped_actions"])
-            if menu_click and sent and self.sink.last_send_ok:
-                active_actions.append("confirm_click")
-            uipi = bool(gstat.get("uipi_blocked") or (not self.sink.last_send_ok and self.sink.last_error == 5))
-            self.hub.publish(
-                enabled=self.enabled,
-                device=device.as_dict(),
-                devices=[d.as_dict() for d in self.devices],
-                profile=self._profile(device.kind).as_dict(),
-                reading=reading.as_dict(),
-                config=self.engine.config.as_dict(),
-                bindings=self.store.bindings,
-                build_overrides=self.store.build_overrides,
-                build_mode=self._build_mode,
-                build_tool_group=self._build_tool_group,
-                touchpad_swipes=self.store.touchpad_swipes,
-                touchpad=self.touchpad.status_dict(),
-                active_actions=active_actions,
-                active_modifiers=sorted(m.value for m in act_frame.active_modifiers),
-                capture_active=False,
-                send_ok=self.sink.last_send_ok,
-                **{**gstat, "uipi_blocked": uipi},
-                **diag,
-            )
 
     def run(self, stop: threading.Event | None = None) -> None:
         """120Hz 主循环：只做热键、读手柄、算动作、发输入，不做慢速枚举。
@@ -1130,6 +1440,16 @@ class Daemon:
         bg_thread: threading.Thread | None = None
         menu_thread: threading.Thread | None = None
         if not stop.is_set():
+            try:
+                self.feedback = FeedbackService()
+                self.feedback.start()
+            except Exception as exc:
+                self.feedback_error = str(exc)
+                self.feedback = None
+            try:
+                self.input_mode.start(enable_raw_input=True)
+            except Exception:
+                pass
             self._bg_monitor_active = True
             bg_thread = threading.Thread(
                 target=self._background_monitor,
@@ -1213,6 +1533,13 @@ class Daemon:
                     self.sink.release_all_bounded(3)
                     self._reset_pipeline_locked()
                     self.haptic_runtime.reset()
-                    self.manager.clear_feedback(self._device())
+                    if self.feedback is not None:
+                        self.feedback.close()
+                    try:
+                        self.input_mode.stop()
+                    except Exception:
+                        pass
+                    if not self._is_dualsense(self._device()):
+                        self.manager.clear_feedback(self._device())
                     self.manager.close()
                     self.hub.publish(active_actions=[], active_modifiers=[])

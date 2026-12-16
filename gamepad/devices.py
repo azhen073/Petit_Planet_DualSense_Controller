@@ -301,7 +301,7 @@ def _read_hid_meta(path: str) -> dict | None:
 
         usage_page = 0
         usage = 0
-        input_len = 0
+        input_len = output_len = 0
         pp = ctypes.c_void_p()
         if hid.HidD_GetPreparsedData(wintypes.HANDLE(handle), ctypes.byref(pp)):
             try:
@@ -310,6 +310,7 @@ def _read_hid_meta(path: str) -> dict | None:
                     usage_page = int(caps.UsagePage)
                     usage = int(caps.Usage)
                     input_len = int(caps.InputReportByteLength)
+                    output_len = int(caps.OutputReportByteLength)
             finally:
                 hid.HidD_FreePreparsedData(pp)
 
@@ -327,6 +328,7 @@ def _read_hid_meta(path: str) -> dict | None:
             "usage_page": usage_page,
             "usage": usage,
             "input_len": input_len,
+            "output_len": output_len,
             "path": path,
         }
     finally:
@@ -411,6 +413,8 @@ def list_hid_pads() -> list[dict]:
 class XInputBackend:
     """读取 XInput 槽位状态，并支持标准电量查询与震动反馈。"""
 
+    BATTERY_CACHE_SECONDS = 5.0
+
     def __init__(self) -> None:
         self.dll = XINPUT
         self.available = self.dll is not None
@@ -418,6 +422,10 @@ class XInputBackend:
         # 「真实手柄在动」与「Steam Input / reWASD 造出的虚拟设备占着槽位」。
         self._packets: dict[int, int] = {}
         self._activity: dict[int, int] = {}
+        self._battery_cache: dict[int, tuple[float, int | None]] = {}
+        self._rumbling: set[int] = set()
+        self._rumble_gen: dict[int, int] = {}
+        self._rumble_lock = threading.Lock()
 
     def state(self, index: int) -> XINPUT_STATE | None:
         if not self.available:
@@ -425,6 +433,8 @@ class XInputBackend:
         state = XINPUT_STATE()
         if self.dll.XInputGetState(index, ctypes.byref(state)) != 0:
             self._packets.pop(index, None)
+            self._battery_cache.pop(index, None)
+            self._rumbling.discard(index)
             return None
         packet = int(state.dwPacketNumber)
         previous = self._packets.get(index)
@@ -440,27 +450,86 @@ class XInputBackend:
     def battery(self, index: int) -> int | None:
         if not self.available or not hasattr(self.dll, "XInputGetBatteryInformation"):
             return None
+        now = time.monotonic()
+        cached = self._battery_cache.get(index)
+        if cached is not None and now - cached[0] < self.BATTERY_CACHE_SECONDS:
+            return cached[1]
         info = XINPUT_BATTERY_INFORMATION()
-        if self.dll.XInputGetBatteryInformation(index, 0, ctypes.byref(info)) != 0:
-            return None
-        if info.BatteryType == 1:
-            return 100
-        if info.BatteryType in (2, 3):
-            return {0: 10, 1: 35, 2: 70, 3: 100}.get(info.BatteryLevel)
-        return None
+        level: int | None = None
+        if self.dll.XInputGetBatteryInformation(index, 0, ctypes.byref(info)) == 0:
+            if info.BatteryType == 1:
+                level = 100
+            elif info.BatteryType in (2, 3):
+                level = {0: 10, 1: 35, 2: 70, 3: 100}.get(info.BatteryLevel)
+        self._battery_cache[index] = (now, level)
+        return level
+
+    def set_motors(self, index: int, left: float, right: float) -> bool:
+        """直接设置左右马达持续转速 [0.0..1.0]（无定时线程，供触觉引擎高频驱动）。"""
+        if not self.available or not hasattr(self.dll, "XInputSetState"):
+            return False
+        l_speed = max(0, min(65535, int(round(max(0.0, min(1.0, float(left))) * 65535))))
+        r_speed = max(0, min(65535, int(round(max(0.0, min(1.0, float(right))) * 65535))))
+        with self._rumble_lock:
+            self._rumble_gen[index] = self._rumble_gen.get(index, 0) + 1
+            vib = XINPUT_VIBRATION(wLeftMotorSpeed=l_speed, wRightMotorSpeed=r_speed)
+            ok = self.dll.XInputSetState(index, ctypes.byref(vib)) == 0
+            if ok:
+                if l_speed or r_speed:
+                    self._rumbling.add(index)
+                else:
+                    self._rumbling.discard(index)
+            elif l_speed or r_speed:
+                # 写入非零失败时保持原状态；写入零失败时绝不清除 _rumbling，留待后续重试。
+                pass
+            return ok
+
+    def stop_rumble(self, index: int, *, force: bool = False, retries: int = 3) -> bool:
+        if not self.available or not hasattr(self.dll, "XInputSetState"):
+            return False
+        with self._rumble_lock:
+            if not force and index not in self._rumbling:
+                return True
+            self._rumble_gen[index] = self._rumble_gen.get(index, 0) + 1
+            zero = XINPUT_VIBRATION(0, 0)
+            ok = False
+            attempts = max(1, int(retries))
+            for attempt in range(attempts):
+                if self.dll.XInputSetState(index, ctypes.byref(zero)) == 0:
+                    ok = True
+                    break
+                if attempt + 1 < attempts:
+                    time.sleep(0.005)
+            if ok:
+                self._rumbling.discard(index)
+            return ok
 
     def rumble(self, index: int, strength: float = 0.45, duration: float = 0.22) -> bool:
         if not self.available or not hasattr(self.dll, "XInputSetState"):
             return False
         speed = max(0, min(65535, int(strength * 65535)))
-        vib = XINPUT_VIBRATION(wLeftMotorSpeed=speed, wRightMotorSpeed=int(speed * 0.7))
-        if self.dll.XInputSetState(index, ctypes.byref(vib)) != 0:
-            return False
+        if speed == 0:
+            return self.stop_rumble(index, force=True)
+        with self._rumble_lock:
+            vib = XINPUT_VIBRATION(wLeftMotorSpeed=speed, wRightMotorSpeed=int(speed * 0.7))
+            if self.dll.XInputSetState(index, ctypes.byref(vib)) != 0:
+                return False
+            gen = self._rumble_gen.get(index, 0) + 1
+            self._rumble_gen[index] = gen
+            self._rumbling.add(index)
 
         def _stop() -> None:
             time.sleep(max(0.05, min(0.8, duration)))
-            zero = XINPUT_VIBRATION(0, 0)
-            self.dll.XInputSetState(index, ctypes.byref(zero))
+            with self._rumble_lock:
+                if self._rumble_gen.get(index) != gen:
+                    return
+                zero = XINPUT_VIBRATION(0, 0)
+                for attempt in range(3):
+                    if self.dll.XInputSetState(index, ctypes.byref(zero)) == 0:
+                        self._rumbling.discard(index)
+                        return
+                    if attempt < 2:
+                        time.sleep(0.005)
 
         threading.Thread(target=_stop, daemon=True).start()
         return True
@@ -758,6 +827,7 @@ def discover(
                     serial=serial,
                     native_hid=True,
                     input_len=int(pad.get("input_len", 0) or 0),
+                    output_len=int(pad.get("output_len", 0) or 0),
                     hid_usage="0x{:02X}/0x{:02X}".format(
                         int(pad.get("usage_page", 0) or 0),
                         int(pad.get("usage", 0) or 0),
@@ -769,6 +839,76 @@ def discover(
     return devices
 
 
+def _xinput_motor_scale(level: float) -> float:
+    """将 Mixer [0..0.45] 输出映射到 ERM 偏心马达 [0..1.0]，带启转补偿与底噪死区。"""
+    val = max(0.0, float(level))
+    if val < 0.015:
+        return 0.0
+    norm = min(1.0, val / 0.45)
+    return min(1.0, 0.12 + 0.88 * norm)
+
+
+class XInputFeedbackAdapter:
+    """把 XInput 手柄（Xbox / 盖世小鸡 / 飞智 / 北通等）适配为 FeedbackService 输出端。"""
+
+    feedback_kind = "xinput"
+    supports_hd_audio = False
+    supports_triggers = False
+
+    def __init__(self, xinput: XInputBackend, index: int, name: str = "") -> None:
+        self._xinput = xinput
+        self.index = int(index)
+        self.name = str(name or "")
+        self.path = f"xinput:{self.index}"
+        self.connected = True
+        self._last_motors: tuple[int, int] | None = None
+        self._last_send_at = 0.0
+
+    @property
+    def feedback_name(self) -> str:
+        return self.name or f"XInput 手柄 #{self.index + 1}"
+
+    @property
+    def feedback_ready(self) -> bool:
+        return bool(self.connected and getattr(self._xinput, "available", False))
+
+    @property
+    def usb_feedback_ready(self) -> bool:
+        return self.feedback_ready
+
+    def write_output(self, state) -> bool:
+        if not self.feedback_ready:
+            self._last_motors = None
+            return False
+        left = _xinput_motor_scale(getattr(state, "left", 0.0))
+        right = _xinput_motor_scale(getattr(state, "right", 0.0))
+        l_speed = max(0, min(65535, int(round(left * 65535))))
+        r_speed = max(0, min(65535, int(round(right * 65535))))
+        target = (l_speed, r_speed)
+        now = time.monotonic()
+        prev = self._last_motors
+        if prev is not None:
+            if target == prev:
+                return True
+            # On active motors, coalesce tiny <2% fluctuations within 30 ms so wireless
+            # 2.4 GHz dongles (GameSir / Xbox) never see redundant 100 Hz IOCTL storms,
+            # while transitions to or from zero always take effect immediately.
+            both_active = (target != (0, 0)) and (prev != (0, 0))
+            if both_active and max(abs(l_speed - prev[0]), abs(r_speed - prev[1])) < 1310 and (now - self._last_send_at) < 0.03:
+                return True
+        set_motors = getattr(self._xinput, "set_motors", None)
+        if callable(set_motors):
+            ok = bool(set_motors(self.index, left, right))
+        else:
+            ok = bool(self._xinput.rumble(self.index, max(left, right), 0.12))
+        if ok:
+            self._last_motors = target
+            self._last_send_at = now
+        else:
+            self._last_motors = None
+        return ok
+
+
 class GamepadManager:
     """统一管理 XInput、原生 HID（DualSense/DS4/Switch Pro）与 WinMM 回退读取。"""
 
@@ -776,6 +916,7 @@ class GamepadManager:
         self.xinput = xinput or XInputBackend()
         self.winmm = winmm or WinMMBackend()
         self._hid_readers: dict[str, NativeHidReader] = {}
+        self._xinput_adapters: dict[int, XInputFeedbackAdapter] = {}
         self._lock = threading.RLock()
 
     def scan(self, pads: list[dict] | None = None) -> list[Device]:
@@ -790,9 +931,15 @@ class GamepadManager:
                 pads = list_hid_pads()
             devices = discover(self.xinput, hid_pads=pads)
             active_paths: set[str] = set()
+            active_xinput_slots: set[int] = set()
 
             for dev in devices:
                 if not dev.native_hid and dev.transport == "xinput":
+                    active_xinput_slots.add(dev.index)
+                    adapter = self._xinput_adapters.get(dev.index)
+                    if adapter is not None:
+                        adapter.name = dev.name
+                        adapter.connected = True
                     activity = getattr(self.xinput, "activity", None)
                     dev.activity = int(activity(dev.index)) if callable(activity) else 0
                     continue
@@ -804,7 +951,8 @@ class GamepadManager:
                             reader.close()
                             self._hid_readers.pop(dev.path, None)
                         reader = NativeHidReader(
-                            dev.path, dev.vid, dev.pid, dev.name, input_len=dev.input_len
+                            dev.path, dev.vid, dev.pid, dev.name, input_len=dev.input_len,
+                            output_len=dev.output_len
                         )
                         if reader.start():
                             self._hid_readers[dev.path] = reader
@@ -827,6 +975,13 @@ class GamepadManager:
             for stale in list(self._hid_readers):
                 if stale not in active_paths:
                     self._hid_readers.pop(stale).close()
+            for stale_slot in list(self._xinput_adapters):
+                if stale_slot not in active_xinput_slots:
+                    adapter = self._xinput_adapters.pop(stale_slot)
+                    adapter.connected = False
+                    stop = getattr(self.xinput, "stop_rumble", None)
+                    if callable(stop):
+                        stop(stale_slot)
 
             # WinMM 兼容通道独立扫描（M1）：不再因为已经发现 XInput / 原生 HID
             # 设备就跳过。XInput 手柄通常也会出现在 WinMM 的 joystick 枚举里，
@@ -879,6 +1034,26 @@ class GamepadManager:
                     )
             return devices
 
+    def feedback_reader(self, device):
+        with self._lock:
+            if device is None:
+                return None
+            if device.native_hid:
+                reader = self._hid_readers.get(device.path)
+                if reader is None:
+                    return None
+                ready = getattr(reader, "feedback_ready", reader.usb_feedback_ready)
+                return reader if ready else None
+            if device.transport == "xinput" and getattr(self.xinput, "available", False):
+                adapter = self._xinput_adapters.get(device.index)
+                if adapter is None or not adapter.connected:
+                    adapter = XInputFeedbackAdapter(self.xinput, device.index, device.name)
+                    self._xinput_adapters[device.index] = adapter
+                else:
+                    adapter.name = device.name
+                return adapter if adapter.feedback_ready else None
+            return None
+
     def read(self, device: Device) -> Reading:
         with self._lock:
             if device.native_hid:
@@ -902,6 +1077,11 @@ class GamepadManager:
                 return self.winmm.read(device.index, device=device)
             device.battery = self.xinput.battery(device.index)
             reading = self.xinput.read(device.index, device=device)
+            adapter = self._xinput_adapters.get(device.index)
+            if adapter is not None:
+                adapter.connected = bool(reading.connected)
+                if not reading.connected:
+                    self._xinput_adapters.pop(device.index, None)
             device.activity = int(getattr(reading, "activity", 0) or 0)
             return reading
 
@@ -964,6 +1144,9 @@ class GamepadManager:
                 reader = self._hid_readers.get(device.path) if device.path else None
                 return reader.clear_feedback() if reader is not None else False
             if device.transport == "xinput":
+                stop = getattr(self.xinput, "stop_rumble", None)
+                if callable(stop):
+                    return stop(device.index)
                 return self.xinput.rumble(device.index, 0.0, 0.02)
             return False
 
@@ -972,3 +1155,9 @@ class GamepadManager:
             for reader in self._hid_readers.values():
                 reader.close()
             self._hid_readers.clear()
+            for slot, adapter in list(self._xinput_adapters.items()):
+                adapter.connected = False
+                stop = getattr(self.xinput, "stop_rumble", None)
+                if callable(stop):
+                    stop(slot)
+            self._xinput_adapters.clear()

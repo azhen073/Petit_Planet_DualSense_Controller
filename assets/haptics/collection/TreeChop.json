@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "TreeChop",
+  "name": "砍树",
+  "group": "collection",
+  "track": "Impact",
+  "enabled": true,
+  "priority": 80,
+  "cooldown": 400,
+  "wave": "sweep",
+  "hz": 122,
+  "endHz": 54,
+  "ms": 140,
+  "left": 0.82,
+  "right": 1,
+  "attack": 3,
+  "decay": 65,
+  "sustain": 0.24,
+  "release": 55,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "r2"
+}

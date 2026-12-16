@@ -130,6 +130,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="本地界面端口")
     parser.add_argument("--fps", type=int, default=120, help="采样频率")
     parser.add_argument("--no-ui", action="store_true", help="只运行适配，不启动界面")
+    parser.add_argument("--no-browser", action="store_true", help="启动本地界面服务但不自动打开窗口")
     parser.add_argument("--open", action="store_true", help="启动后自动打开界面")
     parser.add_argument("--admin", action="store_true", help="以管理员权限重启（供高权限游戏窗口使用）")
     parser.add_argument("--build-info", type=Path, metavar="FILE", help="写入构建与菜单功能信息后退出")
@@ -192,7 +193,7 @@ def main() -> None:
                 )
             if not frozen:
                 print(f"界面: {url}")
-            if args.open or frozen:
+            if not args.no_browser and (args.open or frozen):
                 _open_app_window(url)
 
     if not frozen:

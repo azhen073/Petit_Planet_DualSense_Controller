@@ -29,6 +29,8 @@ def _resolve_ui_dir() -> Path:
 
 UI_DIR = _resolve_ui_dir()
 UI_ASSET_TYPES = {
+    "/feedback.js": "text/javascript; charset=utf-8",
+    "/feedback.css": "text/css; charset=utf-8",
     "/workbench.css": "text/css; charset=utf-8",
     "/workbench-api.js": "text/javascript; charset=utf-8",
     "/workbench.js": "text/javascript; charset=utf-8",
@@ -253,7 +255,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _RequestError(400, "invalid content-length") from exc
             if length < 0:
                 raise _RequestError(400, "invalid content-length")
-            if length > MAX_REQUEST_BYTES:
+            if length > (1600000 if self.path == "/api/feedback/import" else MAX_REQUEST_BYTES):
                 raise _RequestError(413, "request body too large")
 
         raw = self.rfile.read(length) if length else b"{}"
@@ -278,6 +280,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._json(self.hub.snapshot())
             return
+        if path in ("/api/feedback", "/api/feedback/state"):
+            owner = self.hub.owner
+            service = getattr(owner, "feedback", None)
+            if service:
+                self._json(service.state(full=path == "/api/feedback"))
+            else:
+                self._json({"error": getattr(owner, "feedback_error", "") or "反馈服务未就绪"}, 503)
+            return
         if path == "/api/haptics":
             self._json(self.hub.haptics())
             return
@@ -285,6 +295,14 @@ class _Handler(BaseHTTPRequestHandler):
             target = UI_DIR / "index.html"
             if target.is_file():
                 html = target.read_text(encoding="utf-8")
+                html = html.replace(
+                    "</head>",
+                    '<link rel="stylesheet" href="feedback.css"></head>',
+                )
+                html = html.replace(
+                    "</body>",
+                    '<script src="feedback.js"></script></body>',
+                )
                 boot = safe_json_for_script(self.hub.snapshot())
                 html = html.replace("<!--BOOT-->", f"<script>window.__BOOT__={boot};</script>")
                 self._write(200, html.encode("utf-8"), "text/html; charset=utf-8")
@@ -307,6 +325,17 @@ class _Handler(BaseHTTPRequestHandler):
             payload = self._read_json()
         except _RequestError as exc:
             self._json({"ok": False, "error": exc.message}, code=exc.status)
+            return
+
+        if path.startswith("/api/feedback/"):
+            service = getattr(self.hub.owner, "feedback", None)
+            if not service:
+                self._json({"error": "反馈服务未就绪"}, 503)
+                return
+            try:
+                self._json(service.command(path[14:], payload))
+            except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
             return
 
         if path == "/api/toggle":
@@ -344,8 +373,16 @@ class _Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self._json({"ok": False, "error": "invalid rumble parameters"}, code=400)
                 return
-            ok = self.hub.rumble(strength=strength, duration=duration)
-            self._json({"ok": ok})
+            detailed = getattr(self.hub, "rumble_detailed", None)
+            if callable(detailed):
+                ok, reason, blocked = detailed(strength=strength, duration=duration)
+                body = {"ok": ok, "blocked": blocked}
+                if not ok and reason:
+                    body["error"] = reason
+                self._json(body)
+            else:
+                ok = self.hub.rumble(strength=strength, duration=duration)
+                self._json({"ok": ok})
             return
 
         if path == "/api/haptics":
@@ -437,6 +474,18 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/capture":
             active = self.hub.set_capture(bool(payload.get("active", False)))
             self._json({"capture_active": active})
+            return
+
+        if path == "/api/context-button/calibrate":
+            owner = self.hub.owner
+            if owner is None or not hasattr(owner, "calibrate_context_button"):
+                self._json({"ok": False, "error": "服务未就绪"}, code=503)
+                return
+            try:
+                res = owner.calibrate_context_button()
+                self._json({"ok": True, **res})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, code=400)
             return
 
         if path == "/api/shutdown":

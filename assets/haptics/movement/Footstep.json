@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "id": "Footstep",
+  "name": "脚步",
+  "group": "movement",
+  "track": "Movement",
+  "enabled": true,
+  "priority": 50,
+  "cooldown": 190,
+  "wave": "pulse",
+  "hz": 95,
+  "endHz": 42,
+  "ms": 90,
+  "left": 0.36,
+  "right": 0.15,
+  "attack": 5,
+  "decay": 35,
+  "sustain": 0.6,
+  "release": 30,
+  "repeats": 1,
+  "wav": "",
+  "trigger": "none"
+}
